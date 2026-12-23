@@ -71,6 +71,66 @@ if check.result != "granted":
 
 To make a copied token useless on its own, emit the mandate with the agent's public key (`agent_public_key=`): the agent then signs every call with its private key (`generate_agent_key_pair()` and `sign_agent_call()`). Details in the [Mandate section of the guide](https://fipsign.dev/guide#py13).
 
+### What a mandate can spend
+
+The budget is in your own unit: money, e-mails, records.
+
+```python
+m = pq.mandate.emit(
+    agent_id="payer", issued_by="finance@acme.com", scope=["pay", "email"], expires_in_seconds=3600,
+    unit="USDC", decimals=6,            # with decimals, every amount is a string (never a float)
+    budget_total="500",                 # None: no limit · "0": nothing
+    limits={
+        "pay":   {"maxPerCall": "100", "maxTotal": "400", "maxCalls": 20},
+        "email": {"cost": "0", "maxCalls": 50},   # fixed cost: the caller cannot choose it
+    },
+).mandate
+
+check = pq.mandate.verify(
+    m.token, "pay", "12.5",
+    resource="invoice-4821",            # what it acts on: kept in the log and searchable
+    idempotency_key="invoice-4821",     # sending it again spends nothing more
+)
+check.budgetRemaining        # '487.5'
+check.actionCallsRemaining   # 19
+check.authorizationSeq       # what void() takes
+
+# The payment failed: give the budget and the call back (full-access key only).
+pq.mandate.void(m.id, idempotency_key="invoice-4821")
+
+# An agent was compromised, or somebody left: end all their mandates at once.
+pq.mandate.revoke_all(agent_id="payer", reason="key leaked")    # or issued_by=
+```
+
+Without `decimals` amounts are ints (`budget_total=100`, cost `1`). `narrow()` only ever lowers: `narrow(m.id, ["pay"])` or `narrow(m.id, budget_total="100", limits={"pay": {"maxPerCall": "10"}})`. `list()` and `list_all()` take `agent_id` and `issued_by`. A mandate whose time is over reads as `status == "expired"`.
+
+**Changed in 0.22.0.** `budget_total=0` is now a budget of nothing (use `None` for no limit), and `budgetRemaining` is `None` when there is no limit.
+
+### When mandate.verify() says no
+
+`mandate.verify()` never raises either. When `result` is `"denied"`, `failure` says whether FIPSign decided or the answer never arrived:
+
+| `failure` | Meaning | Anything consumed? | What to do |
+|---|---|---|---|
+| `"rejected"` | FIPSign refused the call; `reason` says why (scope, budget, expired, revoked, suspended, agent signature, ...) | No | Do not act |
+| `"rate_limited"` | Too many requests in the current minute, for the API key or for this mandate | No | Wait `retry_after` seconds and try again |
+| `"quota_exhausted"` | Free tokens and packs used up | No | Buy a pack from the dashboard |
+| `"unavailable"` | FIPSign answered but could not check the call (an invalid API key, or `code == "idempotency_in_progress"`) | No | Do not act; fix the cause, or try again in a moment |
+| `"outcome_unknown"` | No usable answer (timeout, network, server error). The call may have been granted and charged | Maybe | Do not act on it; repeat it with the same `idempotency_key` (below) |
+
+```python
+def call():
+    return pq.mandate.verify(token, "send_email", 1, idempotency_key=f"email-{message_id}")
+
+check = call()
+if check.failure == "outcome_unknown":
+    check = call()          # same key: applied once, whatever happened before
+if check.result == "granted":
+    send_email()
+```
+
+With `agent_signature`, repeat it with the same signature while it has not expired, or sign the same call again: the key is what identifies the operation. The SDK never repeats a call by itself.
+
 ---
 
 ## When verify() says no
@@ -129,7 +189,7 @@ Use your project's algorithm in `algs`. Whoever verifies this way does not learn
 
 ## Prove what an agent was allowed to do
 
-FIPSign keeps a log of everything that happens to a mandate (emitted, each call it granted or denied, narrowed, suspended, resumed, revoked) and signs it. Pass your own id as `correlation_id` (a ticket, a request id) to find an event later, and ask for a **receipt** on the calls you may have to prove:
+FIPSign keeps a log of everything that happens to a mandate (emitted, each call it granted, denied or gave back, narrowed, suspended, resumed, revoked) and signs it. Pass your own id as `correlation_id` (a ticket, a request id) to find an event later, and ask for a **receipt** on the calls you may have to prove:
 
 ```python
 result = pq.mandate.emit(..., correlation_id="ticket-4821")                                   # result.receipt
@@ -166,7 +226,7 @@ Read the log, one mandate or the whole project:
 ```python
 for e in pq.mandate.events_all(mandate_id):
     print(e.seq, e.type, json.loads(e.body))
-page = pq.mandate.query_events(correlation_id="ticket-4821")      # also: type, action, key_id, trace_id, from_, to
+page = pq.mandate.query_events(correlation_id="ticket-4821")      # also: type, action, resource, key_id, trace_id, from_, to
 for e in pq.mandate.query_events_all(type="verify_denied"):
     print(e.mandateId, e.at)
 ```
@@ -186,6 +246,8 @@ print(check.valid, check.complete, check.problems)
 | `valid` | Every event follows the one before it and is what it says it is, and every signature that is in the export verifies. `problems` lists what does not |
 | `complete` | The log starts at event 1 and ends in a checkpoint that seals everything before it. A log that is `valid` but not `complete` has events at its end that only the signed head (or a receipt you hold) protects |
 | `keyTrust` | `"pinned"`: the key was fixed by you (`public_key` or `pin_fingerprint`). `"fipsign"`: you gave neither, so the keys came from FIPSign (`mandate.verify_receipt()` and `mandate.verify_export()` only): that detects a log that was altered, but not a key that FIPSign itself replaced |
+
+The receipt of `revoke_all()` is checked the same way, with `verify_mandate_revocation()` or `mandate.verify_revocation()`.
 
 `verify_mandate_receipt()` and `verify_mandate_export()` never raise and need no API key. `AsyncPQAuth` has the same calls (`await` them; use `async for` with `events_all()`, `query_events_all()`). A signature proves what FIPSign recorded and when; it does not prove that your service made the request. Events are kept for 365 days.
 

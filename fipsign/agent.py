@@ -44,8 +44,9 @@ from __future__ import annotations
 import base64
 import binascii
 import json
+import re
 import time
-from typing import Any, Union
+from typing import Any, Optional, Union
 
 from .errors import PQAuthError
 from .types import AgentKeyPairResult, PQToken
@@ -76,6 +77,9 @@ _JS_WHITESPACE = (
 def _js_trim(text: str) -> str:
     return text.strip(_JS_WHITESPACE)
 
+
+# An amount with decimals, as FIPSign reads it. [0-9] and fullmatch(): \d takes other scripts' digits, $ a final newline.
+_DECIMAL_AMOUNT = re.compile(r"(0|[1-9][0-9]*)(\.[0-9]+)?")
 
 _DEFAULT_SIGNATURE_LIFETIME_SECONDS = 30
 _MAX_SIGNATURE_LIFETIME_SECONDS = 60  # the backend denies anything that lives longer
@@ -136,21 +140,24 @@ def generate_agent_key_pair(algorithm: str = "ML-DSA-65") -> AgentKeyPairResult:
 def sign_agent_call(
     mandate: Union[PQToken, str],
     action: str,
-    cost: int,
+    cost: Union[int, str],
     secret_key: str,
     *,
     algorithm: str,
     expires_in_seconds: int = _DEFAULT_SIGNATURE_LIFETIME_SECONDS,
+    resource: Optional[str] = None,
 ) -> PQToken:
     """
     Sign ONE call of a mandate with the agent's private key. Runs locally: no API
     key, no network, no token cost.
 
     Pass the result to ``pq.mandate.verify(..., agent_signature=...)``. The
-    signature covers this exact mandate, action and cost, so a verify() with a
-    different action or cost is denied with ``agent_signature_mismatch``. A
-    granted call uses the signature up (a second one is denied with
-    ``agent_signature_replayed``): sign again for every call.
+    signature covers this exact mandate, action, cost and resource, so a verify()
+    with a different one is denied with ``agent_signature_mismatch``. A granted
+    call uses the signature up (a second one is denied with
+    ``agent_signature_replayed``): sign again for every call. The one exception
+    is repeating a call with its ``idempotency_key``, which takes the same
+    signature while it has not expired.
 
     Parameters
     ----------
@@ -158,8 +165,9 @@ def sign_agent_call(
         The mandate token, or just the mandate id (``mdt_...``).
     action : str
         Exactly the action you will send to verify().
-    cost : int
-        Exactly the cost you will send to verify() (non-negative integer).
+    cost : int | str
+        Exactly the cost you will send to verify(), written the same way: an int,
+        or a decimal string such as "12.5" for a mandate with decimals.
     secret_key : str
         ``secretKey`` from generate_agent_key_pair() (base64 of the 32-byte seed).
     algorithm : str
@@ -168,6 +176,8 @@ def sign_agent_call(
     expires_in_seconds : int
         How long the signature can be presented. Default 30, between 1 and 60.
         Keep it short: it is a one-call credential.
+    resource : str, optional
+        The ``resource`` you will send to verify(), when the call names one.
 
     Returns
     -------
@@ -205,8 +215,17 @@ def sign_agent_call(
     # the rest of the call --------------------------------------------------
     if not isinstance(action, str) or _js_trim(action) == "":
         raise PQAuthError('"action" must be a non-empty string', "INVALID_ARGUMENT")
-    if isinstance(cost, bool) or not isinstance(cost, int) or cost < 0:
-        raise PQAuthError('"cost" must be a non-negative integer', "INVALID_ARGUMENT")
+    if isinstance(cost, str):
+        cost_fits = _DECIMAL_AMOUNT.fullmatch(cost) is not None
+    else:
+        cost_fits = isinstance(cost, int) and not isinstance(cost, bool) and cost >= 0
+    if not cost_fits:
+        raise PQAuthError(
+            '"cost" must be a non-negative integer, or a decimal string such as "12.5" for a mandate with decimals',
+            "INVALID_ARGUMENT",
+        )
+    if resource is not None and (not isinstance(resource, str) or _js_trim(resource) == ""):
+        raise PQAuthError('"resource" must be a non-empty string', "INVALID_ARGUMENT")
     if (
         isinstance(expires_in_seconds, bool)
         or not isinstance(expires_in_seconds, int)
@@ -246,6 +265,8 @@ def sign_agent_call(
                     "sub": _js_trim(mandate_id),
                     "action": _js_trim(action),
                     "cost": cost,
+                    # FIPSign compares it with the resource of the call, without the spaces around it.
+                    **({"resource": _js_trim(resource)} if resource is not None else {}),
                     "iat": now,
                     "exp": now + expires_in_seconds,
                 },
@@ -254,7 +275,7 @@ def sign_agent_call(
             ).encode("utf-8")
         ).decode()
     except UnicodeEncodeError:
-        raise PQAuthError('"action" is not valid text', "INVALID_ARGUMENT")
+        raise PQAuthError('"action" or "resource" is not valid text', "INVALID_ARGUMENT")
 
     # Any 32 bytes is a valid seed, so nothing here can be the caller's fault: if this
     # raises (for example cryptography.exceptions.UnsupportedAlgorithm on a build
