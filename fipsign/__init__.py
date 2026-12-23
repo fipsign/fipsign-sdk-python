@@ -46,6 +46,8 @@ from .types import (
     ZesSignResult, ZesVerifyResult,
     # revoke()
     RevokeResult,
+    # revoke_subject()
+    RevokeSubjectResult,
     # usage()
     UsageResult, UsageCurrent, MonthlyEntry, PackEntry,
     # webhooks
@@ -103,6 +105,8 @@ __all__ = [
     "ZesSignResult", "ZesVerifyResult",
     # revoke()
     "RevokeResult",
+    # revoke_subject()
+    "RevokeSubjectResult",
     # usage()
     "UsageResult", "UsageCurrent", "MonthlyEntry", "PackEntry",
     # webhooks
@@ -149,4 +153,4 @@ try:
     from importlib.metadata import version as _version
     __version__ = _version("fipsign-sdk")
 except Exception:
-    __version__ = "0.20.0"  # fallback si el paquete no está instalado
+    __version__ = "0.21.0"  # fallback si el paquete no está instalado
