@@ -246,32 +246,32 @@ class UsageResult:
 
 # ─── webhooks ─────────────────────────────────────────────────────────────────
 
-WebhookEvent = Literal[
-    "token.signed",
-    "token.rejected",
+WebhookEventType = Literal[
     "token.revoked",
-    "limit.warning",
-    "limit.reached",
+    "keys.rotated",
+    "api_key.created",
+    "api_key.revoked",
+    "mandate.denied",
+    "mandate.budget_low",
+    "mandate.budget_exhausted",
+    "mandate.narrowed",
+    "mandate.suspended",
+    "mandate.resumed",
+    "mandate.revoked",
+    "mandate.revoked_all",
+    "balance.low",
+    "balance.exhausted",
+    "webhook.test",      # only sent by the test button of the dashboard
 ]
 
 
 @dataclass
-class WebhookInfo:
-    url:       str
-    events:    List[str]
-    secret:    Optional[str] = None   # only present after register(), never in get()
-    active:    Optional[bool] = None  # present in get() response
-    createdAt: Optional[int] = None   # present in get() response
-
-
-@dataclass
-class WebhookResult:
-    webhook: WebhookInfo
-
-
-@dataclass
-class WebhookGetResult:
-    webhook: Optional[WebhookInfo]  # None if no webhook registered
+class WebhookEvent:
+    """What FIPSign sends to a webhook address: verify_webhook() returns it."""
+    id:        str               # one per event, the same on every retry and resend: keep it to ignore repeats
+    type:      str               # one of WebhookEventType
+    timestamp: str               # when it happened, ISO 8601
+    data:      Dict[str, Any]    # depends on the type: see the webhooks section of the developer guide
 
 
 # ─── health() ─────────────────────────────────────────────────────────────────
