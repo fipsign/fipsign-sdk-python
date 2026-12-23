@@ -18,7 +18,7 @@ verification support would apply to it automatically.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Dict, Optional
+from typing import TYPE_CHECKING, Any, Dict, Optional, Union
 
 from .utils import ZES_SALTED_ALGORITHM, canonicalize_for_signing, zes_hash, zes_match, zes_new_salt
 from .types import PQToken, ZesSignResult, ZesVerifyResult
@@ -98,14 +98,14 @@ class Zes:
             salt=salt,
         )
 
-    def verify(self, token: PQToken, data: Any, salt: Optional[str] = None) -> ZesVerifyResult:
+    def verify(self, token: Union[PQToken, str], data: Any, salt: Optional[str] = None) -> ZesVerifyResult:
         """
         Verify the token and confirm that the hash inside it matches ``data``.
         ``data`` and ``salt`` are never sent to the API.
 
         Parameters
         ----------
-        token : PQToken
+        token : PQToken or str
             The token returned by zes.sign().
         data : Any
             The data to check against the token's hash.

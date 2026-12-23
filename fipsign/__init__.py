@@ -39,7 +39,7 @@ from .types import (
     KeyPairResult,
     AgentKeyPairResult, AgentAlgorithm,
     # sign()
-    SignResult, SignMeta, SignUsage,
+    SignResult, SignMeta, SignUsage, JwtSignResult,
     # verify()
     VerifyResult, VerifyFailure,
     # zes
@@ -96,7 +96,7 @@ __all__ = [
     "KeyPairResult",
     "AgentKeyPairResult", "AgentAlgorithm",
     # sign()
-    "SignResult", "SignMeta", "SignUsage",
+    "SignResult", "SignMeta", "SignUsage", "JwtSignResult",
     # verify()
     "VerifyResult", "VerifyFailure",
     # zes
@@ -149,4 +149,4 @@ try:
     from importlib.metadata import version as _version
     __version__ = _version("fipsign-sdk")
 except Exception:
-    __version__ = "0.17.0"  # fallback si el paquete no está instalado
+    __version__ = "0.18.0"  # fallback si el paquete no está instalado

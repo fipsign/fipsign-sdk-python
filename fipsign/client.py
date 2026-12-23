@@ -9,22 +9,23 @@ For async usage see the async_client module (httpx-based).
 from __future__ import annotations
 
 import re
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Union
 
 import requests
 from requests.exceptions import ConnectionError, Timeout
 
 from .errors import PQAuthError
-from .utils import api_error, parse_retry_after, verify_failure_result
+from .utils import (
+    api_error, parse_retry_after, sign_body, sign_meta, sign_usage, token_value, verify_failure_result,
+)
 from .types import (
     HealthResult,
     MonthlyEntry,
     PackEntry,
     PQToken,
+    JwtSignResult,
     RevokeResult,
-    SignMeta,
     SignResult,
-    SignUsage,
     UsageCurrent,
     UsageResult,
     VerifyResult,
@@ -175,8 +176,8 @@ class PQAuth:
         sub : str
             Required. Entity identifier. Max 128 characters.
         expires_in_seconds : int, optional
-            Token lifetime in seconds. Default: 3600 (1 hour).
-            Pass ``None`` or omit for non-expiring tokens (document signatures).
+            Token lifetime in seconds, from 60 to 86400 (24 hours). Default: 3600
+            (1 hour). Every token expires.
         **fields
             Any additional custom fields (max 10; string values max 256 chars).
 
@@ -202,19 +203,8 @@ class PQAuth:
         >>> result = pq.sign("order_456", amount=299.99, currency="USD", expires_in_seconds=300)
         >>> result = pq.sign("doc_789", hash="sha256:abc...", signed_by="alice")
         """
-        if not sub:
-            raise PQAuthError('"sub" is required', "MISSING_SUB")
-
-        body: Dict[str, Any] = {"sub": sub, **fields}
-        if expires_in_seconds is not None:
-            body["expiresInSeconds"] = expires_in_seconds
-
-        data = self._request("POST", "/sign", json=body)
-
+        data = self._request("POST", "/sign", json=sign_body(sub, expires_in_seconds, fields))
         t = data["token"]
-        m = data["meta"]
-        u = data["usage"]
-
         return SignResult(
             token=PQToken(
                 payload=t["payload"],
@@ -222,27 +212,37 @@ class PQAuth:
                 algorithm=t["algorithm"],
                 issuedAt=t["issuedAt"],
             ),
-            meta=SignMeta(
-                algorithm=m["algorithm"],
-                standard=m["standard"],
-                quantumResistant=m["quantumResistant"],
-                expiresIn=m["expiresIn"],
-                issuedFor=m["issuedFor"],
-                projectId=m["projectId"],
-                tokenCost=m["tokenCost"],
-                source=m["source"],
-            ),
-            usage=SignUsage(
-                freeRemaining=u["freeRemaining"],
-                packRemaining=u["packRemaining"],
-                totalRemaining=u["totalRemaining"],
-                month=u["month"],
-            ),
+            meta=sign_meta(data["meta"]),
+            usage=sign_usage(data["usage"]),
         )
+
+    def sign_jwt(self, sub: str, *, expires_in_seconds: Optional[int] = None, **fields: Any) -> JwtSignResult:
+        """
+        The same as sign(), with the token written as a JWT (RFC 7515, ML-DSA names
+        of RFC 9964), for software that expects one. Same cost. verify() and
+        revoke() take the string as it is, and the Flask and FastAPI helpers read
+        it from ``Authorization: Bearer``.
+
+        FIPSign sets ``iss``, ``jti``, ``iat`` and ``exp``: sending one of them, or
+        ``nbf``, is an HTTP 400. ``aud`` may be sent (a string or a list of
+        strings). verify() does not check it: compare ``payload["aud"]`` yourself.
+
+        To verify without this SDK you need a JOSE library that knows ML-DSA
+        (``jwcrypto``; PyJWT does not yet) and the project's public keys: publish
+        them from the dashboard. Whoever verifies on their own does not learn
+        about revoked tokens.
+
+        Examples
+        --------
+        >>> result = pq.sign_jwt("user_123", aud="billing-api")
+        >>> headers = {"Authorization": f"Bearer {result.token}"}
+        """
+        data = self._request("POST", "/sign?format=jwt", json=sign_body(sub, expires_in_seconds, fields))
+        return JwtSignResult(token=data["token"], meta=sign_meta(data["meta"]), usage=sign_usage(data["usage"]))
 
     # ── verify() ──────────────────────────────────────────────────────────────
 
-    def verify(self, token: PQToken) -> VerifyResult:
+    def verify(self, token: Union[PQToken, str]) -> VerifyResult:
         """
         Verify a FIPSign token.
 
@@ -261,8 +261,8 @@ class PQAuth:
 
         Parameters
         ----------
-        token : PQToken
-            The token returned by sign().
+        token : PQToken or str
+            The token returned by sign(), or the JWT string of sign_jwt().
 
         Returns
         -------
@@ -281,7 +281,7 @@ class PQAuth:
         >>> user_id = result.payload["sub"]
         """
         try:
-            body = {"token": token.to_dict()}
+            body = {"token": token_value(token)}
         except Exception as exc:
             # Not a token object at all: nothing to send, so nothing for FIPSign to refuse or fail on.
             return VerifyResult(valid=False, error=str(exc), failure="rejected")
@@ -304,7 +304,7 @@ class PQAuth:
 
     # ── revoke() ──────────────────────────────────────────────────────────────
 
-    def revoke(self, token: PQToken, reason: Optional[str] = None) -> RevokeResult:
+    def revoke(self, token: Union[PQToken, str], reason: Optional[str] = None) -> RevokeResult:
         """
         Immediately and permanently revoke a token.
 
@@ -318,8 +318,8 @@ class PQAuth:
 
         Parameters
         ----------
-        token : PQToken
-            The token to revoke.
+        token : PQToken or str
+            The token to revoke, in either form.
         reason : str, optional
             Human-readable reason stored server-side (e.g. "user logged out").
 
@@ -338,7 +338,7 @@ class PQAuth:
         >>> pq.revoke(token, "user logged out")
         >>> pq.revoke(token, "suspicious activity detected")
         """
-        body: Dict[str, Any] = {"token": token.to_dict()}
+        body: Dict[str, Any] = {"token": token_value(token)}
         if reason is not None:
             body["reason"] = reason
 
