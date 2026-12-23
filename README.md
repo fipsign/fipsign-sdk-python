@@ -94,6 +94,39 @@ if not verified.valid:
 
 `flask_middleware()` and `fastapi_middleware()` do this for you: 401 for a refused token, 503 (with `Retry-After` when known) for the rest.
 
+## Tokens as JWTs
+
+`sign_jwt()` is `sign()` with the token written as a JWT (RFC 7515, with the ML-DSA names of RFC 9964), for software that expects one. It costs the same.
+
+```python
+result = pq.sign_jwt("user_123", aud="billing-api")   # result.token is a str
+
+pq.verify(result.token)
+pq.revoke(result.token, "logged out")
+# flask_middleware() and fastapi_middleware() read "Authorization: Bearer <token>"
+```
+
+- FIPSign sets `iss`, `jti`, `iat` and `exp`; sending one of them, or `nbf`, is refused.
+- `verify()` does not check `aud`. If you use it, compare `payload["aud"]` yourself.
+- Mandates are never JWTs.
+
+**Verifying without this SDK.** Publish the project's public keys from the dashboard; anyone can then check its JWTs with a JOSE library that knows ML-DSA (`jwcrypto`; `PyJWT` does not yet):
+
+```python
+import json, requests
+from jwcrypto import jwk, jwt
+
+issuer = "https://api.fipsign.dev/projects/proj_your_project_id"
+keys = jwk.JWKSet.from_json(requests.get(f"{issuer}/.well-known/jwks.json", timeout=10).text)
+checked = jwt.JWT(jwt=token, key=keys, algs=["ML-DSA-65"],
+                  check_claims={"iss": issuer, "aud": "billing-api", "exp": None})
+claims = json.loads(checked.claims)
+```
+
+Use your project's algorithm in `algs`. Whoever verifies this way does not learn about revoked tokens, and after an emergency rotation accepts the old ones until it refreshes its copy of the keys.
+
+---
+
 ## Prove what an agent was allowed to do
 
 FIPSign keeps a log of everything that happens to a mandate (emitted, each call it granted or denied, narrowed, suspended, resumed, revoked) and signs it. Pass your own id as `correlation_id` (a ticket, a request id) to find an event later, and ask for a **receipt** on the calls you may have to prove:

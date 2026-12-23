@@ -10,10 +10,49 @@ import hmac
 import json
 import math
 import re
-from typing import Any, Optional
+from typing import Any, Dict, Optional, Union
 
 from .errors import PQAuthError
-from .types import VerifyResult
+from .types import PQToken, SignMeta, SignUsage, VerifyResult
+
+
+def sign_body(sub: str, expires_in_seconds: Optional[int], fields: Dict[str, Any]) -> Dict[str, Any]:
+    """The body of POST /sign: every field given is a claim of the token."""
+    if not sub:
+        raise PQAuthError('"sub" is required', "MISSING_SUB")
+    body: Dict[str, Any] = {"sub": sub, **fields}
+    if expires_in_seconds is not None:
+        body["expiresInSeconds"] = expires_in_seconds
+    return body
+
+
+def sign_meta(m: Dict[str, Any]) -> SignMeta:
+    return SignMeta(
+        algorithm=m["algorithm"],
+        standard=m["standard"],
+        quantumResistant=m["quantumResistant"],
+        expiresIn=m["expiresIn"],
+        issuedFor=m["issuedFor"],
+        projectId=m["projectId"],
+        tokenCost=m["tokenCost"],
+        source=m["source"],
+        format=m.get("format"),
+        issuer=m.get("issuer"),
+    )
+
+
+def sign_usage(u: Dict[str, Any]) -> SignUsage:
+    return SignUsage(
+        freeRemaining=u["freeRemaining"],
+        packRemaining=u["packRemaining"],
+        totalRemaining=u["totalRemaining"],
+        month=u["month"],
+    )
+
+
+def token_value(token: Union[PQToken, str]) -> Union[Dict[str, Any], str]:
+    """A token as POST /verify and POST /revoke take it: the object of sign() or the string of sign_jwt()."""
+    return token if isinstance(token, str) else token.to_dict()
 
 
 _NEEDS_ESCAPE = re.compile('[\x00-\x1f"\\\\\ud800-\udfff]')

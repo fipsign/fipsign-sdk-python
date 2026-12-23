@@ -34,10 +34,20 @@ import functools
 import hashlib
 import hmac
 import json as _json
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Optional, Union
 
 from .client import PQAuth
 from .types import PQToken
+
+
+def _bearer_token(credential: str) -> Union[PQToken, str]:
+    """
+    The token of an ``Authorization: Bearer`` header: a JWT is sent as it is; the
+    object of sign() goes as base64 of its JSON, which never has a dot.
+    """
+    if "." in credential:
+        return credential
+    return PQToken.from_dict(_json.loads(base64.b64decode(credential).decode("utf-8")))
 
 
 # ─── Flask ────────────────────────────────────────────────────────────────────
@@ -46,7 +56,8 @@ def flask_middleware(pq: PQAuth) -> Callable:
     """
     Flask route decorator that verifies a FIPSign Bearer token.
 
-    Reads ``Authorization: Bearer <base64(token_json)>`` from the request.
+    Reads ``Authorization: Bearer <token>`` from the request: the JWT of
+    sign_jwt(), or the object of sign() as base64 of its JSON.
     On success, sets ``flask.g.fipsign_user`` to the decoded payload dict.
 
     Answers 401 only when the token is refused (``failure="rejected"``), or when the
@@ -93,9 +104,7 @@ def flask_middleware(pq: PQAuth) -> Callable:
                 )
 
             try:
-                raw        = base64.b64decode(auth_header[7:]).decode("utf-8")
-                token_data = _json.loads(raw)
-                token      = PQToken.from_dict(token_data)
+                token = _bearer_token(auth_header[7:])
             except Exception:
                 return jsonify({"error": "Invalid token format"}), 401
 
@@ -169,9 +178,7 @@ def fastapi_middleware(pq: PQAuth) -> Callable:
             raise HTTPException(status_code=401, detail="Authorization header required")
 
         try:
-            raw        = base64.b64decode(credentials.credentials).decode("utf-8")
-            token_data = _json.loads(raw)
-            token      = PQToken.from_dict(token_data)
+            token = _bearer_token(credentials.credentials)
         except Exception:
             raise HTTPException(status_code=401, detail="Invalid token format")
 

@@ -24,8 +24,10 @@ from .errors import PQAuthError
 from .utils import (
     api_error, canonicalize_for_signing, parse_retry_after, verify_failure_result, zes_hash,
     ZES_SALTED_ALGORITHM, zes_match, zes_new_salt,
+    sign_body, sign_meta, sign_usage, token_value,
 )
 from .types import (
+    JwtSignResult,
     CaGetCertMeta,
     CaGetCertResult,
     CaGetCrlResult,
@@ -56,9 +58,9 @@ from .types import (
     PQCert,
     PQToken,
     RevokeResult,
-    SignMeta,
+    
     SignResult,
-    SignUsage,
+    
     UsageCurrent,
     UsageResult,
     VerifyResult,
@@ -624,7 +626,7 @@ class AsyncZes:
             salt=salt,
         )
 
-    async def verify(self, token: PQToken, data: Any, salt: Optional[str] = None) -> ZesVerifyResult:
+    async def verify(self, token: Union[PQToken, str], data: Any, salt: Optional[str] = None) -> ZesVerifyResult:
         """
         Verify the token and confirm that the hash inside it matches ``data``.
         ``data`` and ``salt`` are never sent to the API.
@@ -1086,13 +1088,8 @@ class AsyncPQAuth:
         --------
         >>> result = await pq.sign("user_123", role="admin", expires_in_seconds=3600)
         """
-        if not sub:
-            raise PQAuthError('"sub" is required', "MISSING_SUB")
-        body: Dict[str, Any] = {"sub": sub, **fields}
-        if expires_in_seconds is not None:
-            body["expiresInSeconds"] = expires_in_seconds
-        data = await self._request("POST", "/sign", json=body)
-        t, m, u = data["token"], data["meta"], data["usage"]
+        data = await self._request("POST", "/sign", json=sign_body(sub, expires_in_seconds, fields))
+        t = data["token"]
         return SignResult(
             token = PQToken(
                 payload   = t["payload"],
@@ -1100,25 +1097,28 @@ class AsyncPQAuth:
                 algorithm = t["algorithm"],
                 issuedAt  = t["issuedAt"],
             ),
-            meta  = SignMeta(
-                algorithm        = m["algorithm"],
-                standard         = m["standard"],
-                quantumResistant = m["quantumResistant"],
-                expiresIn        = m["expiresIn"],
-                issuedFor        = m["issuedFor"],
-                projectId        = m["projectId"],
-                tokenCost        = m["tokenCost"],
-                source           = m["source"],
-            ),
-            usage = SignUsage(
-                freeRemaining  = u["freeRemaining"],
-                packRemaining  = u["packRemaining"],
-                totalRemaining = u["totalRemaining"],
-                month          = u["month"],
-            ),
+            meta  = sign_meta(data["meta"]),
+            usage = sign_usage(data["usage"]),
         )
 
-    async def verify(self, token: PQToken) -> VerifyResult:
+    async def sign_jwt(
+        self,
+        sub: str,
+        *,
+        expires_in_seconds: Optional[int] = None,
+        **fields: Any,
+    ) -> JwtSignResult:
+        """
+        The same as sign(), with the token written as a JWT. See PQAuth.sign_jwt().
+
+        Examples
+        --------
+        >>> result = await pq.sign_jwt("user_123", aud="billing-api")
+        """
+        data = await self._request("POST", "/sign?format=jwt", json=sign_body(sub, expires_in_seconds, fields))
+        return JwtSignResult(token=data["token"], meta=sign_meta(data["meta"]), usage=sign_usage(data["usage"]))
+
+    async def verify(self, token: Union[PQToken, str]) -> VerifyResult:
         """
         Verify a FIPSign token. Never raises — returns valid=False on failure.
 
@@ -1133,7 +1133,7 @@ class AsyncPQAuth:
         ...     raise PermissionError(result.error)
         """
         try:
-            body = {"token": token.to_dict()}
+            body = {"token": token_value(token)}
         except Exception as exc:
             # Not a token object at all: nothing to send, so nothing for FIPSign to refuse or fail on.
             return VerifyResult(valid=False, error=str(exc), failure="rejected")
@@ -1154,7 +1154,7 @@ class AsyncPQAuth:
         except Exception as exc:
             return VerifyResult(valid=False, error=str(exc), failure="unavailable")
 
-    async def revoke(self, token: PQToken, reason: Optional[str] = None) -> RevokeResult:
+    async def revoke(self, token: Union[PQToken, str], reason: Optional[str] = None) -> RevokeResult:
         """
         Revoke a token immediately. Cost: 1 token.
 
@@ -1162,7 +1162,7 @@ class AsyncPQAuth:
         --------
         >>> await pq.revoke(token, "user logged out")
         """
-        body: Dict[str, Any] = {"token": token.to_dict()}
+        body: Dict[str, Any] = {"token": token_value(token)}
         if reason is not None:
             body["reason"] = reason
         data = await self._request("POST", "/revoke", json=body)

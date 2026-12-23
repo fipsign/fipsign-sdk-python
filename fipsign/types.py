@@ -51,6 +51,8 @@ class SignMeta:
     projectId:        str
     tokenCost:        int
     source:           Literal["free", "pack", "free+pack"]
+    format:           Optional[str] = None   # "jwt" from sign_jwt()
+    issuer:           Optional[str] = None   # the "iss" of that JWT
 
 
 @dataclass
@@ -64,6 +66,14 @@ class SignUsage:
 @dataclass
 class SignResult:
     token: PQToken
+    meta:  SignMeta
+    usage: SignUsage
+
+
+@dataclass
+class JwtSignResult:
+    """What sign_jwt() returns: the same as sign(), with the token written as a JWT."""
+    token: str            # "header.claims.signature". Send it as "Authorization: Bearer <token>"
     meta:  SignMeta
     usage: SignUsage
 
