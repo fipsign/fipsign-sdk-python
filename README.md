@@ -206,6 +206,19 @@ The signature covers `generatedAt`, so an old list cannot pass as a new one, but
 
 ---
 
+## Sign a user out everywhere
+
+`revoke()` needs the token. `revoke_subject()` only needs the `sub`: everything signed for it until now stops passing `verify()`, and what you sign afterwards works.
+
+```python
+pq.revoke_subject("user_123", "password changed")
+```
+
+- Since 0.21.0. The key needs full access or the "Tokens" permissions.
+- Only `verify()` against the API knows. Whoever checks a JWT with the published keys keeps accepting those tokens until they expire.
+- It revokes by the exact `sub`. zes proofs have their own (`zes:…`) and Mandates their own `mandate.revoke()`, so neither is touched.
+- Tokens now carry `_iatms`, the instant they were issued in milliseconds, set by FIPSign.
+
 ## Sign data without sending it (zes)
 
 `zes.sign()` hashes your data on your machine and signs only the hash. The data never reaches the API.

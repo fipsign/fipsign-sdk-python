@@ -196,6 +196,17 @@ class RevokeResult:
     note:      Optional[str] = None
 
 
+# ─── revoke_subject() ─────────────────────────────────────────────────────────
+
+@dataclass
+class RevokeSubjectResult:
+    success:   bool
+    message:   str
+    sub:       Optional[str] = None
+    revokedAt: Optional[int] = None   # Unix seconds: what was signed for sub until then is revoked
+    note:      Optional[str] = None
+
+
 # ─── usage() ──────────────────────────────────────────────────────────────────
 
 @dataclass

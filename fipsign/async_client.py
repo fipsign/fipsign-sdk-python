@@ -58,6 +58,7 @@ from .types import (
     PQCert,
     PQToken,
     RevokeResult,
+    RevokeSubjectResult,
     
     SignResult,
     
@@ -1172,6 +1173,28 @@ class AsyncPQAuth:
             revokedAt = data.get("revokedAt"),
             sub       = data.get("sub"),
             expiresAt = data.get("expiresAt"),
+            note      = data.get("note"),
+        )
+
+    async def revoke_subject(self, sub: str, reason: Optional[str] = None) -> RevokeSubjectResult:
+        """
+        Revoke every token signed for a ``sub`` until now. See PQAuth.revoke_subject().
+
+        Examples
+        --------
+        >>> await pq.revoke_subject("user_123", "password changed")
+        """
+        if not sub:
+            raise PQAuthError('"sub" is required', "MISSING_SUB")
+        body: Dict[str, Any] = {"sub": sub}
+        if reason is not None:
+            body["reason"] = reason
+        data = await self._request("POST", "/revoke-subject", json=body)
+        return RevokeSubjectResult(
+            success   = data.get("success", False),
+            message   = data.get("message", ""),
+            sub       = data.get("sub"),
+            revokedAt = data.get("revokedAt"),
             note      = data.get("note"),
         )
 

@@ -25,6 +25,7 @@ from .types import (
     PQToken,
     JwtSignResult,
     RevokeResult,
+    RevokeSubjectResult,
     SignResult,
     UsageCurrent,
     UsageResult,
@@ -349,6 +350,55 @@ class PQAuth:
             revokedAt=data.get("revokedAt"),
             sub=data.get("sub"),
             expiresAt=data.get("expiresAt"),
+            note=data.get("note"),
+        )
+
+    # ── revoke_subject() ──────────────────────────────────────────────────────
+
+    def revoke_subject(self, sub: str, reason: Optional[str] = None) -> RevokeSubjectResult:
+        """
+        Revoke every token signed for a ``sub`` until now, without having any of
+        them: sign a user out of every device after a lost phone, a changed
+        password or a closed account. Tokens signed afterwards work as usual.
+        Works for both forms, sign() and sign_jwt().
+
+        verify() against the API rejects the revoked tokens. Whoever verifies on
+        their own machine (the published keys of a JWT) does not learn about it
+        and keeps accepting them until they expire. Mandates have their own:
+        mandate.revoke().
+
+        Needs a key with full access or with the "Tokens" permissions.
+
+        Token cost: see https://fipsign.dev/guide#cost02
+
+        Parameters
+        ----------
+        sub : str
+            The subject, exactly as it was signed.
+        reason : str, optional
+            Sent with the token.revoked webhook (256 characters at most).
+
+        Returns
+        -------
+        RevokeSubjectResult
+            .success, .message, .sub, .revokedAt, .note
+
+        Examples
+        --------
+        >>> pq.revoke_subject("user_123", "password changed")
+        """
+        if not sub:
+            raise PQAuthError('"sub" is required', "MISSING_SUB")
+        body: Dict[str, Any] = {"sub": sub}
+        if reason is not None:
+            body["reason"] = reason
+
+        data = self._request("POST", "/revoke-subject", json=body)
+        return RevokeSubjectResult(
+            success=data.get("success", False),
+            message=data.get("message", ""),
+            sub=data.get("sub"),
+            revokedAt=data.get("revokedAt"),
             note=data.get("note"),
         )
 
