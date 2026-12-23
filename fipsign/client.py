@@ -169,7 +169,7 @@ class PQAuth:
         a user, an order, a document, a device, an event, anything.
         All extra keyword arguments are stored in the payload and returned on verify.
 
-        Cost: 1 token.
+        Token cost: see https://fipsign.dev/guide#cost02
 
         Parameters
         ----------
@@ -242,7 +242,7 @@ class PQAuth:
 
     # ── verify() ──────────────────────────────────────────────────────────────
 
-    def verify(self, token: Union[PQToken, str]) -> VerifyResult:
+    def verify(self, token: Union[PQToken, Dict[str, Any], str]) -> VerifyResult:
         """
         Verify a FIPSign token.
 
@@ -257,12 +257,12 @@ class PQAuth:
 
         Checks: ML-DSA-65 signature · token expiry · revocation list.
 
-        Cost: 1 token.
+        Token cost: see https://fipsign.dev/guide#cost02
 
         Parameters
         ----------
-        token : PQToken or str
-            The token returned by sign(), or the JWT string of sign_jwt().
+        token : PQToken, dict or str
+            The token returned by sign() (or its dict), or the JWT string of sign_jwt().
 
         Returns
         -------
@@ -304,7 +304,7 @@ class PQAuth:
 
     # ── revoke() ──────────────────────────────────────────────────────────────
 
-    def revoke(self, token: Union[PQToken, str], reason: Optional[str] = None) -> RevokeResult:
+    def revoke(self, token: Union[PQToken, Dict[str, Any], str], reason: Optional[str] = None) -> RevokeResult:
         """
         Immediately and permanently revoke a token.
 
@@ -314,11 +314,11 @@ class PQAuth:
         Revoking an already-revoked token returns success without consuming
         an extra token — the operation is idempotent.
 
-        Cost: 1 token.
+        Token cost: see https://fipsign.dev/guide#cost02
 
         Parameters
         ----------
-        token : PQToken or str
+        token : PQToken, dict or str
             The token to revoke, in either form.
         reason : str, optional
             Human-readable reason stored server-side (e.g. "user logged out").

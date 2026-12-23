@@ -364,6 +364,32 @@ def requests_sections(label, pq):
     check(p("public_keys: the keys of the real answer, current first, with their fingerprints"),
           [k.status for k in r.out.keys] == ["current", "retired"] and r.out.keys[0].fingerprint == KEY_B["fingerprint"] and r.out.keys[1].fingerprint == KEY_A["fingerprint"] and r.out.keys[0].retiredAt is None and isinstance(r.out.keys[1].retiredAt, int) and r.out.count == 2, repr(r.out))
 
+    # An emergency rotation: the mandate it cut says so, and so does the key it stopped accepting.
+    listed = {"id": "m", "agentId": "a", "issuedBy": "b", "scopeOriginal": ["s"], "scopeCurrent": ["s"], "budgetTotal": 1,
+              "budgetConsumed": 0, "budgetRemaining": 1, "status": "active", "issuedAt": 1, "expiresAt": 2,
+              "expiresInSeconds": 1, "updatedAt": 1, "requiresAgentSignature": False}
+    cut = {**listed, "status": "revoked", "keyRevoked": True}
+    r = stubbed([{"success": True, "mandate": cut}], lambda: m.get("m"))
+    check(p("get: a mandate cut by an emergency rotation has keyRevoked"), r.out is not None and r.out.mandate.keyRevoked is True and r.out.mandate.status == "revoked", repr(r.out) + repr(r.err))
+    r = stubbed([{"success": True, "mandate": listed}], lambda: m.get("m"))
+    check(p("get: any other mandate has keyRevoked False"), r.out is not None and r.out.mandate.keyRevoked is False, repr(r.out) + repr(r.err))
+    r = stubbed([{"success": True, "mandates": [cut, listed], "count": 2, "nextCursor": None}], lambda: m.list())
+    check(p("list: keyRevoked on the one that was cut only"), r.out is not None and [x.keyRevoked for x in r.out.mandates] == [True, False], repr(r.out) + repr(r.err))
+    old = clone(FX["publicKeysAfterRotation"])
+    for k in old["keys"]:
+        del k["revokedAt"]
+    emergency = clone(old)
+    emergency["keys"][0]["revokedAt"] = None
+    emergency["keys"][1]["revokedAt"] = 1785600000
+    r = stubbed([emergency], lambda: m.public_keys())
+    check(p("public_keys: revokedAt of the key that was cut, and to_dict() keeps it"),
+          r.out is not None and [k.revokedAt for k in r.out.keys] == [None, 1785600000] and [k.to_dict()["revokedAt"] for k in r.out.keys] == [None, 1785600000], repr(r.out) + repr(r.err))
+    r = stubbed([old], lambda: m.public_keys())
+    check(p("public_keys: an answer without revokedAt reads as None"), r.out is not None and [k.revokedAt for k in r.out.keys] == [None, None], repr(r.out) + repr(r.err))
+    emergency["keys"][1]["revokedAt"] = "yesterday"
+    r = stubbed([emergency], lambda: m.public_keys())
+    check(p("public_keys: a revokedAt that is not a number is refused"), isinstance(r.err, PQAuthError), repr(r.out))
+
     section(p("5. Keys, and what the client method fetches"))
     R = FX["receipts"]
     keys_answer = FX["publicKeysAfterRotation"]
@@ -416,6 +442,9 @@ def requests_sections(label, pq):
     check(p("...and they verify as they are (pinned fingerprints, keys from the export)"), e.valid and e.checkpoints == 2 and e.headChecked and e.lastSeq == 10, repr(e))
     e = verify_mandate_export(json.loads(json.dumps([x.to_dict() for x in r.out])), pin_fingerprint=[KEY_A["fingerprint"], KEY_B["fingerprint"]])
     check(p("...and after a round trip through JSON"), e.valid and e.checkpoints == 2 and e.headChecked, repr(e))
+    saved = [dict(pg, publicKeys=[{k: v for k, v in key.items() if k != "revokedAt"} for key in pg["publicKeys"]]) for pg in FX["exportAfterRotation"]]
+    e = verify_mandate_export(saved, pin_fingerprint=[KEY_A["fingerprint"], KEY_B["fingerprint"]])
+    check(p("an export saved before the keys had revokedAt still verifies"), e.valid and e.checkpoints == 2, repr(e))
     check(p("to_dict() of a page gives back the page the API sent"),
           all(x.to_dict() == {k: v for k, v in o.items() if k != "success"} for x, o in zip(r.out, FX["exportAfterRotation"])), "to_dict differs")
     e = verify_mandate_export(r.out[0], pin_fingerprint=[KEY_A["fingerprint"], KEY_B["fingerprint"]])

@@ -358,7 +358,7 @@ class CA:
           - pqcert CA → PQCert dataclass
           - x509 CA   → PEM string (-----BEGIN CERTIFICATE-----)
 
-        Cost: 1 token.
+        Token cost: see https://fipsign.dev/guide#cost02
 
         Parameters
         ----------
@@ -455,7 +455,8 @@ class CA:
         Revoke a certificate immediately.
 
         Works with both pqcert and x509 CA formats.
-        Cost: 1 token. The certificate will appear in the CRL from this point on.
+        Token cost: see https://fipsign.dev/guide#cost02
+        The certificate will appear in the CRL from this point on.
 
         Parameters
         ----------
