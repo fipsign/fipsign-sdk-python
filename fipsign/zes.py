@@ -53,7 +53,7 @@ class Zes:
     ) -> ZesSignResult:
         """
         Hash ``data`` locally (keys sorted recursively — nested objects too)
-        and sign only the hash. Costs 1 token, same as sign().
+        and sign only the hash. Costs the same as sign().
 
         Parameters
         ----------
@@ -98,14 +98,14 @@ class Zes:
             salt=salt,
         )
 
-    def verify(self, token: Union[PQToken, str], data: Any, salt: Optional[str] = None) -> ZesVerifyResult:
+    def verify(self, token: Union[PQToken, Dict[str, Any], str], data: Any, salt: Optional[str] = None) -> ZesVerifyResult:
         """
         Verify the token and confirm that the hash inside it matches ``data``.
         ``data`` and ``salt`` are never sent to the API.
 
         Parameters
         ----------
-        token : PQToken or str
+        token : PQToken, dict or str
             The token returned by zes.sign().
         data : Any
             The data to check against the token's hash.

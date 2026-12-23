@@ -159,6 +159,8 @@ keys = pq.mandate.public_keys().keys
 check = verify_mandate_receipt(receipt, pin_fingerprint=fingerprint, keys=keys)
 ```
 
+An emergency rotation (dashboard, for a leaked API key) is different from a routine one. A mandate it cut reads as `status == "revoked"` with `keyRevoked == True`, and the key it stopped accepting has `revokedAt` set in `public_keys()`.
+
 Read the log, one mandate or the whole project:
 
 ```python

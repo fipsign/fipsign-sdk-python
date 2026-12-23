@@ -377,11 +377,12 @@ def _parse_public_key(k: Any) -> MandatePublicKey:
         isinstance(k, dict) and isinstance(k.get("fingerprint"), str) and isinstance(k.get("algorithm"), str)
         and isinstance(k.get("publicKey"), str) and isinstance(k.get("status"), str) and _is_int(k.get("recordedAt"))
         and (k.get("retiredAt") is None or _is_int(k.get("retiredAt")))
+        and (k.get("revokedAt") is None or _is_int(k.get("revokedAt")))
     ):
         raise _malformed("public key")
     return MandatePublicKey(
         fingerprint=k["fingerprint"], algorithm=k["algorithm"], publicKey=k["publicKey"], status=k["status"],
-        recordedAt=k["recordedAt"], retiredAt=k.get("retiredAt"),
+        recordedAt=k["recordedAt"], retiredAt=k.get("retiredAt"), revokedAt=k.get("revokedAt"),
     )
 
 
@@ -509,7 +510,7 @@ class MandateClient:
         correlation_id: Optional[str] = None,
     ) -> MandateEmitResult:
         """
-        Issue a new mandate. Cost: 2 tokens.
+        Issue a new mandate. Token cost: see https://fipsign.dev/guide#cost02
 
         Parameters
         ----------

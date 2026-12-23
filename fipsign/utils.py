@@ -50,9 +50,15 @@ def sign_usage(u: Dict[str, Any]) -> SignUsage:
     )
 
 
-def token_value(token: Union[PQToken, str]) -> Union[Dict[str, Any], str]:
-    """A token as POST /verify and POST /revoke take it: the object of sign() or the string of sign_jwt()."""
-    return token if isinstance(token, str) else token.to_dict()
+def token_value(token: Union[PQToken, Dict[str, Any], str]) -> Union[Dict[str, Any], str]:
+    """A token as POST /verify and POST /revoke take it: the object of sign() (or its dict) or the string of sign_jwt()."""
+    if isinstance(token, PQToken):
+        return token.to_dict()
+    if isinstance(token, (dict, str)):
+        return token
+    raise PQAuthError(
+        '"token" must be the PQToken returned by sign(), its dict, or the JWT string of sign_jwt()', "INVALID_ARGUMENT",
+    )
 
 
 _NEEDS_ESCAPE = re.compile('[\x00-\x1f"\\\\\ud800-\udfff]')

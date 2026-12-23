@@ -143,7 +143,7 @@ class AsyncCA:
         Issue a certificate signed by this project's CA.
 
         Works with both pqcert and x509 CA formats.
-        Cost: 1 token.
+        Token cost: see https://fipsign.dev/guide#cost02
 
         Parameters
         ----------
@@ -206,7 +206,7 @@ class AsyncCA:
         """
         Revoke a certificate immediately.
 
-        Cost: 1 token.
+        Token cost: see https://fipsign.dev/guide#cost02
 
         Parameters
         ----------
@@ -581,7 +581,7 @@ class AsyncZes:
     ) -> ZesSignResult:
         """
         Hash ``data`` locally (keys sorted recursively — nested objects too)
-        and sign only the hash. Costs 1 token, same as sign().
+        and sign only the hash. Costs the same as sign().
 
         Parameters
         ----------
@@ -626,14 +626,14 @@ class AsyncZes:
             salt=salt,
         )
 
-    async def verify(self, token: Union[PQToken, str], data: Any, salt: Optional[str] = None) -> ZesVerifyResult:
+    async def verify(self, token: Union[PQToken, Dict[str, Any], str], data: Any, salt: Optional[str] = None) -> ZesVerifyResult:
         """
         Verify the token and confirm that the hash inside it matches ``data``.
         ``data`` and ``salt`` are never sent to the API.
 
         Parameters
         ----------
-        token : PQToken
+        token : PQToken, dict or str
             The token returned by zes.sign().
         data : Any
             The data to check against the token's hash.
@@ -703,7 +703,7 @@ class AsyncMandate:
         *,
         correlation_id: Optional[str] = None,
     ) -> MandateEmitResult:
-        """Issue a new mandate. Cost: 2 tokens. See MandateClient.emit() for full docs."""
+        """Issue a new mandate. See MandateClient.emit() for full docs."""
         body = _mandate_emit_body(
             agent_id, issued_by, scope, budget_total, expires_in_seconds, agent_public_key, correlation_id
         )
@@ -1073,7 +1073,7 @@ class AsyncPQAuth:
         **fields: Any,
     ) -> SignResult:
         """
-        Sign any payload with ML-DSA-65. Cost: 1 token.
+        Sign any payload with ML-DSA-65. Token cost: see https://fipsign.dev/guide#cost02
 
         Parameters
         ----------
@@ -1118,7 +1118,7 @@ class AsyncPQAuth:
         data = await self._request("POST", "/sign?format=jwt", json=sign_body(sub, expires_in_seconds, fields))
         return JwtSignResult(token=data["token"], meta=sign_meta(data["meta"]), usage=sign_usage(data["usage"]))
 
-    async def verify(self, token: Union[PQToken, str]) -> VerifyResult:
+    async def verify(self, token: Union[PQToken, Dict[str, Any], str]) -> VerifyResult:
         """
         Verify a FIPSign token. Never raises — returns valid=False on failure.
 
@@ -1154,9 +1154,9 @@ class AsyncPQAuth:
         except Exception as exc:
             return VerifyResult(valid=False, error=str(exc), failure="unavailable")
 
-    async def revoke(self, token: Union[PQToken, str], reason: Optional[str] = None) -> RevokeResult:
+    async def revoke(self, token: Union[PQToken, Dict[str, Any], str], reason: Optional[str] = None) -> RevokeResult:
         """
-        Revoke a token immediately. Cost: 1 token.
+        Revoke a token immediately. Token cost: see https://fipsign.dev/guide#cost02
 
         Examples
         --------

@@ -23,6 +23,7 @@ class PQAuthError(Exception):
             TIMEOUT             — request exceeded the configured timeout
             NETWORK_ERROR       — connection failed
             MISSING_SUB         — sign() called without ``sub`` field
+            INVALID_ARGUMENT    — an argument of the wrong type or form
     status : int | None
         HTTP status code returned by the server, if applicable.
     server_code : str | None

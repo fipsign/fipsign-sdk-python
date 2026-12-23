@@ -13,7 +13,7 @@ from typing import Any, Dict, List, Literal, Optional, Union
 @dataclass
 class PQToken:
     """
-    A signed FIPSign token. Pass this object to verify() and revoke().
+    A signed FIPSign token. Pass this object, or its dict, to verify() and revoke().
     Store it as JSON; reconstruct with PQToken.from_dict(data).
     """
     payload: str
@@ -669,6 +669,9 @@ class Mandate:
     ``requiresAgentSignature`` is True when the mandate was emitted with an
     agent_public_key: every verify() must then carry an agent_signature. The
     public key itself is never returned by the API.
+
+    ``keyRevoked`` is True when an emergency rotation of the project keys cut this mandate: ``status`` is then
+    "revoked" and it can never be verified again. False otherwise.
     """
     id:               str
     agentId:          str
@@ -684,6 +687,7 @@ class Mandate:
     expiresInSeconds: int
     updatedAt:        int
     requiresAgentSignature: bool = False
+    keyRevoked:       bool = False
 
 
 def _parse_mandate(d: Dict[str, Any]) -> "Mandate":
@@ -696,6 +700,7 @@ def _parse_mandate(d: Dict[str, Any]) -> "Mandate":
         issuedAt=d["issuedAt"], expiresAt=d["expiresAt"],
         expiresInSeconds=d["expiresInSeconds"], updatedAt=d["updatedAt"],
         requiresAgentSignature=bool(d.get("requiresAgentSignature", False)),
+        keyRevoked=bool(d.get("keyRevoked", False)),
     )
 
 
@@ -729,7 +734,7 @@ class MandateEmitUsage:
 @dataclass
 class MandateEmitResult:
     """
-    Result of mandate.emit(). Cost: 2 tokens.
+    Result of mandate.emit().
 
     ``receipt`` is FIPSign's signature over the event "emitted" of this mandate (see MandateReceipt).
     Keep it next to your own record of the mandate. None only if the answer carried none.
@@ -928,7 +933,8 @@ class MandatePublicKey:
     ``fingerprint`` is the SHA-256 (lowercase hex) of the public key bytes: the value a receipt carries as
     ``keyFingerprint``. ``status`` is "current" or "retired". ``recordedAt`` is Unix seconds: when FIPSign wrote the key
     down (not when the key was made). ``retiredAt`` is Unix seconds: when the project rotated it away; None for the
-    current key and for a key retired before the history existed.
+    current key and for a key retired before the history existed. ``revokedAt`` is Unix seconds: when an emergency
+    rotation stopped accepting the key; None otherwise.
     """
     fingerprint: str
     algorithm:   str
@@ -936,11 +942,13 @@ class MandatePublicKey:
     status:      str  # "current" | "retired"
     recordedAt:  int
     retiredAt:   Optional[int] = None
+    revokedAt:   Optional[int] = None
 
     def to_dict(self) -> Dict[str, Any]:
         return {
             "fingerprint": self.fingerprint, "algorithm": self.algorithm, "publicKey": self.publicKey,
             "status": self.status, "recordedAt": self.recordedAt, "retiredAt": self.retiredAt,
+            "revokedAt": self.revokedAt,
         }
 
 

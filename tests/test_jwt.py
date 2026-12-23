@@ -99,6 +99,15 @@ def run_sync(url):
     check("sync: the other form is sent as before", sent(), [("/verify", {"token": OBJECT})])
     result = pq.verify(None)
     check("sync: not a token at all", (result.valid, result.failure, sent()), (False, "rejected", []))
+    check("sync: and says what a token is", "PQToken returned by sign()" in result.error, True)
+    check("sync: the dict of a token, as it arrives in JSON", pq.verify(dict(OBJECT)).valid, True)
+    pq.revoke(dict(OBJECT), "bye")
+    check("sync: the dict is sent as it is", sent(), [("/verify", {"token": OBJECT}), ("/revoke", {"token": OBJECT, "reason": "bye"})])
+    try:
+        pq.revoke(123)
+        check("sync: revoke() of something else", "no error", "INVALID_ARGUMENT")
+    except PQAuthError as exc:
+        check("sync: revoke() of something else", (exc.code, sent()), ("INVALID_ARGUMENT", []))
 
 
 def run_async(url):
@@ -109,6 +118,16 @@ def run_async(url):
             check("async: verify(str)", (await pq.verify(JWT)).valid, True)
             await pq.revoke(JWT, "bye")
             check_calls("async")
+            check("async: the dict of a token", (await pq.verify(dict(OBJECT))).valid, True)
+            await pq.revoke(dict(OBJECT))
+            check("async: the dict is sent as it is", sent(), [("/verify", {"token": OBJECT}), ("/revoke", {"token": OBJECT})])
+            result = await pq.verify(123)
+            check("async: not a token at all", (result.valid, result.failure, sent()), (False, "rejected", []))
+            try:
+                await pq.revoke(None)
+                check("async: revoke() of something else", "no error", "INVALID_ARGUMENT")
+            except PQAuthError as exc:
+                check("async: revoke() of something else", exc.code, "INVALID_ARGUMENT")
 
     asyncio.run(main())
 
