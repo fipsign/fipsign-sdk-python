@@ -102,7 +102,7 @@ pq.mandate.void(m.id, idempotency_key="invoice-4821")
 pq.mandate.revoke_all(agent_id="payer", reason="key leaked")    # or issued_by=
 ```
 
-Without `decimals` amounts are ints (`budget_total=100`, cost `1`). `narrow()` only ever lowers: `narrow(m.id, ["pay"])` or `narrow(m.id, budget_total="100", limits={"pay": {"maxPerCall": "10"}})`. `list()` and `list_all()` take `agent_id` and `issued_by`. A mandate whose time is over reads as `status == "expired"`.
+Without `decimals` amounts are ints (`budget_total=100`, cost `1`). `narrow()` only ever lowers: `narrow(m.id, ["pay"])` or `narrow(m.id, budget_total="100", limits={"pay": {"maxPerCall": "10"}})`. `list()` and `list_all()` take `agent_id`, `issued_by` and `status` (`"active"`, `"suspended"`, `"revoked"` or `"expired"`): `list_all(status="active")` is what your agents can do right now. A mandate whose time is over reads as `status == "expired"`.
 
 **Changed in 0.22.0.** `budget_total=0` is now a budget of nothing (use `None` for no limit), and `budgetRemaining` is `None` when there is no limit.
 

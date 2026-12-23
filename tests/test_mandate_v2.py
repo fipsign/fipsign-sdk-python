@@ -215,6 +215,10 @@ def run_client(call):
     same(tag + "list filters", last()[1], "/mandate?agentId=a+b&issuedBy=x&limit=2")
     call.all("list_all", agent_id="bot")
     same(tag + "list_all filters", last()[1], "/mandate?agentId=bot")
+    call("list", status="suspended", agent_id="bot")
+    same(tag + "list by status", last()[1], "/mandate?agentId=bot&status=suspended")
+    call.all("list_all", status="active")
+    same(tag + "list_all by status", last()[1], "/mandate?status=active")
     reply(200, {"success": True, "mandates": [{
         "id": "mdt_1", "agentId": "a", "issuedBy": "b", "scopeOriginal": ["pay"], "scopeCurrent": ["pay"],
         "budgetTotal": None, "budgetConsumed": "1.5", "budgetRemaining": None, "status": "expired", "issuedAt": 1,
