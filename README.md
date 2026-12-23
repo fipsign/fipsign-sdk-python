@@ -251,16 +251,48 @@ The receipt of `revoke_all()` is checked the same way, with `verify_mandate_revo
 
 `verify_mandate_receipt()` and `verify_mandate_export()` never raise and need no API key. `AsyncPQAuth` has the same calls (`await` them; use `async for` with `events_all()`, `query_events_all()`). A signature proves what FIPSign recorded and when; it does not prove that your service made the request. Events are kept for 365 days.
 
+## Recognize a device by its certificate
+
+Your CA issues each device a certificate. When the device connects, `ca.authenticate()` answers in one call whether it is who it says: the certificate is from your CA and in date, whoever sends it holds its private key, and it has not been revoked.
+
+```python
+from fipsign import PQAuth, create_challenge, sign_challenge, generate_key_pair
+
+# Once, when the device is set up. The private key stays on the device.
+keys = generate_key_pair()
+issued = pq.ca.issue(subject="door-17", public_key=keys.publicKey, expires_in_seconds=365 * 24 * 3600)
+root = pq.ca.get_root().rootCertificate               # keep it with your service
+
+# Each time the device connects.
+challenge = create_challenge()                        # service: send it to the device, accept it once
+signature = sign_challenge(certificate=issued.certificate, secret_key=keys.secretKey,
+                           challenge=challenge, audience="doors.example.com")    # device
+
+who = pq.ca.authenticate(certificate=issued.certificate, signature=signature, challenge=challenge,
+                         audience="doors.example.com", root_certificate=root)    # service
+if not who.valid:
+    raise PermissionError(who.code)                   # INVALID_CERT, CERT_REVOKED, INVALID_SIGNATURE...
+print(who.subject, who.certId)                        # door-17
+```
+
+- **`challenge`** is yours to keep: make a new one for each attempt, expire it after a short time and never accept it twice. Without that, a copied answer works again.
+- **`audience`** is the name of your service. It stops another service from passing on to you the answer a device gave to it.
+- **Revocation** is checked against the signed list of your CA. The SDK downloads it and keeps it for 5 minutes, so a revocation takes effect within that time. If the list cannot be obtained, or is older than `max_crl_age_seconds` (one hour by default), the answer is a refusal. Without a connection, pass the list you downloaded as `crl`.
+- `sign_challenge()` and the certificate check work offline, with PQCert and X.509 certificates, and between the Python and JavaScript SDKs. `sign_challenge()` signs with the 32-byte seed that `generate_key_pair()` returns; a device with the longer key of the JavaScript SDK signs with that SDK.
+- With `AsyncPQAuth`, `await pq.ca.authenticate(...)` and `await pq.ca.get_root()`.
+
+`ca.verify_cert()` and `ca.verify_x509_cert()` check the certificate only: they also say who it belongs to (`subject`, `certId`), but a certificate is public, so it does not prove who is sending it.
+
 ## Check the revocation list of your CA
 
 `ca.get_crl()` returns the certificates your CA has revoked, and the list is signed by the CA (ML-DSA-65). `ca.verify_crl()` checks that signature offline, so a list that was altered on the way, or that belongs to another CA, is not taken as good:
 
 ```python
 revocations = pq.ca.get_crl()
-check = pq.ca.verify_crl(revocations, root_cert)  # the CA_ROOT you saved when the CA was created (a PEM string for an X.509 CA)
+check = pq.ca.verify_crl(revocations, root_cert)  # the root of your CA, from ca.get_root() (a PEM string for an X.509 CA)
 if not check.valid:
     raise RuntimeError(check.error)
-if pq.ca.is_cert_revoked(cert, revocations.crl):
+if pq.ca.is_cert_revoked(cert, revocations.crl):     # the certificate (PQCert or PEM) or its certId
     raise PermissionError("revoked")
 ```
 

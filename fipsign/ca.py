@@ -73,7 +73,6 @@ import base64
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Union
 
 from .errors import PQAuthError
-from .utils import canonicalize_for_signing
 from .types import (
     CaExpiry,
     CaGetCertMeta,
@@ -83,7 +82,9 @@ from .types import (
     CaIssueResult,
     CaIssueUsage,
     CaRevokeCertResult,
+    CaAuthResult,
     CaCertStatus,
+    CaRootResult,
     CrlEntry,
     KeyPairResult,
     PQCert,
@@ -91,12 +92,21 @@ from .types import (
     VerifyCrlResult,
     _parse_certificate,
 )
+from .certificates import (
+    DEFAULT_MAX_CRL_AGE_SECONDS,
+    _Refused,
+    _RevocationList,
+    _check_presented,
+    _is_cert_revoked,
+    _judge_revocation,
+    _verify_cert,
+    _verify_crl,
+    _verify_x509_cert,
+)
 
 if TYPE_CHECKING:
     from .client import PQAuth
 
-# OID for ML-DSA-65 per RFC 9881
-_OID_ML_DSA_65 = "2.16.840.1.101.3.4.3.18"
 
 
 # ─── generate_key_pair() ──────────────────────────────────────────────────────
@@ -179,128 +189,6 @@ def generate_key_pair() -> KeyPairResult:
     return KeyPairResult(publicKey=pub_b64, secretKey=seed_b64)
 
 
-# ─── Revocation list verification (offline) ───────────────────────────────────
-
-class _CrlInvalid(Exception):
-    """The list is not valid; the message says why. Internal: verify_crl() turns it into a VerifyCrlResult."""
-
-
-def _crl_entry(e: Any) -> Dict[str, Any]:
-    """An entry (CrlEntry or dict) as the three fields that are signed, to compare what was read with what was signed."""
-    if isinstance(e, CrlEntry):
-        return {"certId": e.certId, "reason": e.reason, "revokedAt": e.revokedAt}
-    if isinstance(e, dict):
-        return {"certId": e.get("certId"), "reason": e.get("reason"), "revokedAt": e.get("revokedAt")}
-    return {"not an entry": repr(e)}
-
-
-def _crl_check(crl: Any, root: Any) -> int:
-    """Return the signed generatedAt of the list, or raise _CrlInvalid."""
-    # ── The signed object: the list itself (a dict), or the ``raw`` of a get_crl() result ────────────────────
-    if isinstance(crl, CaGetCrlResult):
-        signed = crl.raw
-        if not isinstance(signed, dict) or not isinstance(signed.get("signature"), str):
-            raise _CrlInvalid(
-                "This list is not signed: pass the result of get_crl() or the signed crl object, "
-                "from a FIPSign that signs the list"
-            )
-        # What the caller reads from the result (crl, caId, subject, generatedAt) has to be what was signed.
-        signed_entries = signed.get("revokedCerts")
-        if (
-            not isinstance(signed_entries, list) or not isinstance(crl.crl, list)
-            or crl.caId != signed.get("caId") or crl.subject != signed.get("subject")
-            or crl.generatedAt != signed.get("generatedAt")
-            or canonicalize_for_signing([_crl_entry(e) for e in crl.crl])
-            != canonicalize_for_signing([_crl_entry(e) for e in signed_entries])
-        ):
-            raise _CrlInvalid("The entries of this result (crl, caId, subject, generatedAt) are not the signed ones (raw)")
-    elif isinstance(crl, dict):
-        if not isinstance(crl.get("signature"), str):
-            raise _CrlInvalid(
-                "This list is not signed: pass the result of get_crl() or the signed crl object, "
-                "from a FIPSign that signs the list"
-            )
-        signed = crl
-    else:
-        raise _CrlInvalid("Expected the result of get_crl() or the signed list (the crl dict of GET /ca/crl)")
-
-    ca_id, generated_at = signed.get("caId"), signed.get("generatedAt")
-    if (
-        not isinstance(ca_id, str) or not isinstance(signed.get("revokedCerts"), list)
-        or not isinstance(generated_at, int) or isinstance(generated_at, bool)
-    ):
-        raise _CrlInvalid("Malformed list: caId, generatedAt and revokedCerts are required")
-    if signed.get("algorithm") != "ML-DSA-65":
-        raise _CrlInvalid(f"Unsupported algorithm: {signed.get('algorithm')}. Expected ML-DSA-65")
-
-    try:
-        from cryptography.exceptions import InvalidSignature
-        from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PublicKey
-    except ImportError:
-        raise _CrlInvalid(
-            "verify_crl() requires cryptography >= 48.0.0. Install with: pip install 'cryptography>=48.0.0'"
-        ) from None
-
-    # ── The public key of the CA, from its root certificate ──────────────────────────────────────────────────
-    fmt = signed.get("format")
-    public_key: Any
-    if fmt == "pqcert":
-        pqcert_hint = "This list is from a PQCert CA: pass its CA_ROOT certificate (a PQCert, or the dict of its JSON)"
-        if isinstance(root, dict):
-            try:
-                root = PQCert.from_dict(root)
-            except Exception:
-                raise _CrlInvalid(pqcert_hint) from None
-        if not isinstance(root, PQCert) or root.type != "CA_ROOT":
-            raise _CrlInvalid(pqcert_hint)
-        if ca_id != root.id:
-            raise _CrlInvalid("This list was not issued by this CA")
-        try:
-            public_key = MLDSA65PublicKey.from_public_bytes(base64.b64decode(root.publicKey, validate=True))
-        except Exception:
-            raise _CrlInvalid("The CA_ROOT certificate has a publicKey that is not a valid ML-DSA-65 key") from None
-    elif fmt == "x509":
-        if not isinstance(root, str):
-            raise _CrlInvalid("This list is from an X.509 CA: pass its root certificate in PEM form (a string)")
-        try:
-            from cryptography import x509
-            root_cert = x509.load_pem_x509_certificate(root.encode())
-            root_oid = root_cert.signature_algorithm_oid.dotted_string
-            public_key = root_cert.public_key()
-        except Exception:
-            raise _CrlInvalid("The root certificate could not be read: pass the PEM of the CA root certificate") from None
-        if root_oid != _OID_ML_DSA_65:
-            raise _CrlInvalid(f"Unsupported root CA algorithm: {root_oid}. Expected ML-DSA-65 ({_OID_ML_DSA_65})")
-        if not isinstance(public_key, MLDSA65PublicKey):
-            raise _CrlInvalid("The root certificate does not hold an ML-DSA-65 public key")
-    else:
-        raise _CrlInvalid(f"Unknown list format: {fmt}")
-
-    # ── The signature: ML-DSA-65 over the canonical JSON of the list without its signature ────────────────────
-    try:
-        message = canonicalize_for_signing({k: v for k, v in signed.items() if k != "signature"}).encode("utf-8")
-    except Exception:
-        raise _CrlInvalid("Malformed list: it cannot be written as JSON") from None
-    try:
-        public_key.verify(base64.b64decode(signed["signature"], validate=True), message)
-    except (InvalidSignature, ValueError):
-        # a signature of the wrong size or encoding is simply not a valid signature
-        raise _CrlInvalid("Invalid list signature — not signed by this CA") from None
-    return generated_at
-
-
-def _verify_crl(crl: Any, root: Any) -> VerifyCrlResult:
-    """Shared by CA.verify_crl() and AsyncCA.verify_crl(). Never raises."""
-    try:
-        return VerifyCrlResult(valid=True, generatedAt=_crl_check(crl, root))
-    except _CrlInvalid as exc:
-        return VerifyCrlResult(valid=False, error=str(exc))
-    except Exception as exc:  # noqa: BLE001 - verify_crl() never raises
-        return VerifyCrlResult(valid=False, error=str(exc) or "Unknown error")
-
-
-# ─── CA sub-client ────────────────────────────────────────────────────────────
-
 class CA:
     """
     Certificate Authority sub-client.
@@ -342,6 +230,7 @@ class CA:
 
     def __init__(self, client: "PQAuth") -> None:
         self._client = client
+        self._revocation_list = _RevocationList()
 
     def issue(
         self,
@@ -585,7 +474,7 @@ class CA:
         CaGetCrlResult
             .caId        — CA identifier
             .subject     — CA subject string
-            .crl         — list of CrlEntry (certId, revokedAt, reason)
+            .crl         — list of CrlEntry (certId, revokedAt, reason, and serial for X.509)
             .generatedAt — Unix timestamp
             .format      — "pqcert" or "x509"
             .raw         — the full signed CRL object including the ML-DSA-65
@@ -617,7 +506,7 @@ class CA:
         # The answer carries the list signed by the CA, for both formats:
         #
         #   { success, crl: { caId, subject, format, algorithm, generatedAt,
-        #                     revokedCerts: [ {certId, revokedAt, reason} ],
+        #                     revokedCerts: [ {certId, revokedAt, reason, serial (X.509)} ],
         #                     signature }, generatedAt }
         #
         # An answer with a plain array, { success, caId, subject, crl: [ ... ], generatedAt }, has no signature:
@@ -633,6 +522,7 @@ class CA:
                     certId    = e["certId"],
                     revokedAt = e["revokedAt"],
                     reason    = e.get("reason"),
+                    serial    = e.get("serial"),
                 )
                 for e in raw_crl.get("revokedCerts", [])
             ]
@@ -651,6 +541,7 @@ class CA:
                     certId    = e["certId"],
                     revokedAt = e["revokedAt"],
                     reason    = e.get("reason"),
+                    serial    = e.get("serial"),
                 )
                 for e in (raw_crl or [])
             ]
@@ -662,6 +553,90 @@ class CA:
                 format      = "pqcert",
                 raw         = None,
             )
+
+    def get_root(self) -> CaRootResult:
+        """
+        The root certificate of your CA: what certificates are checked against. Free — no token cost.
+        Download it once and keep it with whoever verifies.
+
+        Returns
+        -------
+        CaRootResult
+            .rootCertificate — a PQCert (PQCert CA) or a PEM string (X.509 CA).
+            .caId, .subject, .format, .expiresAt
+        """
+        data = self._client._request("GET", "/ca/root")
+        return CaRootResult(
+            caId=data["caId"], subject=data["subject"], format=data["format"], expiresAt=data["expiresAt"],
+            rootCertificate=_parse_certificate(data["rootCertificate"]),
+        )
+
+    def authenticate(
+        self,
+        *,
+        certificate: Union[PQCert, Dict[str, Any], str],
+        root_certificate: Union[PQCert, Dict[str, Any], str],
+        challenge: str,
+        audience: str,
+        signature: str,
+        crl: Optional[Union[CaGetCrlResult, Dict[str, Any]]] = None,
+        max_crl_age_seconds: int = DEFAULT_MAX_CRL_AGE_SECONDS,
+    ) -> CaAuthResult:
+        """
+        Is whoever presented this certificate really its holder, and is the certificate still good?
+        One call that checks that your CA issued it and it has not expired, that the one answering holds its private
+        key, and that it has not been revoked. Never raises, and refuses when revocation cannot be checked.
+        Mirrors ``ca.authenticate()`` of the JS SDK.
+
+        1. The service makes a challenge (``create_challenge()``) and sends it to the device.
+        2. The device answers with ``sign_challenge()``, and sends its certificate.
+        3. The service calls ``authenticate()``.
+
+        Parameters
+        ----------
+        certificate : PQCert | dict | str
+            The certificate that was presented (a PEM string for an X.509 CA).
+        root_certificate : PQCert | dict | str
+            The root certificate of your CA, which you keep yourself (``get_root()``).
+        challenge : str
+            The challenge you made for this attempt. Accept each one only once.
+        audience : str
+            The name of your service, the same the device passed to ``sign_challenge()``.
+        signature : str
+            What the device answered.
+        crl : CaGetCrlResult | dict, optional
+            The revocation list to check against. Leave it out and the SDK asks FIPSign for it and keeps it for
+            5 minutes.
+        max_crl_age_seconds : int
+            The oldest list accepted, counted from the moment the CA signed it. Default 3600.
+
+        Returns
+        -------
+        CaAuthResult
+            .valid — True only if every check passed; then .certId, .subject, .publicKey, .expiresAt (and .meta).
+            .code  — when not: INVALID_ARGUMENT, INVALID_CERT, CERT_EXPIRED, CERT_NOT_YET_VALID, INVALID_SIGNATURE,
+                     CERT_REVOKED, CRL_UNAVAILABLE, INVALID_CRL or CRL_TOO_OLD.
+
+        Examples
+        --------
+        >>> who = pq.ca.authenticate(certificate=cert, signature=signature, challenge=challenge,
+        ...                          audience="doors.example.com", root_certificate=root)
+        >>> if not who.valid:
+        ...     raise PermissionError(who.code)
+        """
+        try:
+            holder = _check_presented(certificate, root_certificate, challenge, audience, signature)
+        except _Refused as exc:
+            return CaAuthResult(valid=False, code=exc.code, error=exc.message)
+        except Exception as exc:  # noqa: BLE001 - authenticate() never raises
+            return CaAuthResult(valid=False, code="INVALID_CERT", error=str(exc))
+        # Last, so that nobody without a valid certificate and its key causes a request to FIPSign.
+        if crl is None:
+            try:
+                crl = self._revocation_list.get(self.get_crl, max_crl_age_seconds)
+            except Exception as exc:  # noqa: BLE001
+                return CaAuthResult(valid=False, code="CRL_UNAVAILABLE", error=f"Revocation could not be checked: {exc}")
+        return _judge_revocation(holder, crl, root_certificate, max_crl_age_seconds)
 
     def verify_cert(
         self,
@@ -717,77 +692,7 @@ class CA:
         >>> if pq.ca.is_cert_revoked(device_cert, crl.crl):
         ...     raise PermissionError("Certificate revoked")
         """
-        import time as _time
-
-        from .types import VerifyCertResult
-
-        try:
-            # ── Type checks ───────────────────────────────────────────────────
-            if cert.type != "CA_CERT":
-                return VerifyCertResult(
-                    valid=False,
-                    error="Expected a CA_CERT certificate",
-                )
-            if root_cert.type != "CA_ROOT":
-                return VerifyCertResult(
-                    valid=False,
-                    error="Expected a CA_ROOT certificate",
-                )
-
-            # ── caId match ────────────────────────────────────────────────────
-            if cert.caId != root_cert.id:
-                return VerifyCertResult(
-                    valid=False,
-                    error="Certificate was not issued by this CA (caId mismatch)",
-                )
-
-            # ── Expiry check ──────────────────────────────────────────────────
-            now = int(_time.time())
-
-            if root_cert.expiresAt is not None and root_cert.expiresAt < now:
-                return VerifyCertResult(
-                    valid=False,
-                    error="Root CA certificate has expired",
-                )
-
-            if cert.expiresAt is not None and cert.expiresAt < now:
-                return VerifyCertResult(
-                    valid=False,
-                    error=f"Certificate has expired",
-                )
-
-            # ── Canonical message — mirrors backend ca.ts canonicalize() ──────
-            # Backend (fixed): recursive sortedKeys() that covers all nested fields.
-            # All fields including meta are covered by the ML-DSA-65 signature.
-            # Python equivalent: recursively sort all keys at every level,
-            # no spaces (JSON.stringify default), UTF-8 encoding.
-            cert_dict = cert.to_dict()
-            cert_dict.pop("signature", None)          # exclude signature field
-            canonical = canonicalize_for_signing(cert_dict)
-            msg_bytes = canonical.encode("utf-8")
-
-            # ── Signature verification ────────────────────────────────────────
-            from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PublicKey
-            from cryptography.exceptions import InvalidSignature
-
-            pub_key_bytes = base64.b64decode(root_cert.publicKey)
-            sig_bytes     = base64.b64decode(cert.signature)
-
-            public_key = MLDSA65PublicKey.from_public_bytes(pub_key_bytes)
-            public_key.verify(sig_bytes, msg_bytes)  # raises InvalidSignature on failure
-
-            return VerifyCertResult(valid=True, cert=cert)
-
-        except InvalidSignature:
-            return VerifyCertResult(
-                valid=False,
-                error="Invalid certificate signature",
-            )
-        except Exception as exc:
-            return VerifyCertResult(
-                valid=False,
-                error=str(exc),
-            )
+        return _verify_cert(cert, root_cert)
 
     def verify_x509_cert(
         self,
@@ -840,81 +745,7 @@ class CA:
         >>> if pq.ca.is_cert_revoked(cert_id, crl.crl):
         ...     raise PermissionError("Certificate revoked")
         """
-        from .types import VerifyCertResult
-
-        try:
-            from cryptography import x509
-            from cryptography.exceptions import InvalidSignature
-        except ImportError:
-            return VerifyCertResult(
-                valid=False,
-                error="verify_x509_cert() requires cryptography >= 48.0.0. "
-                      "Install with: pip install 'cryptography>=48.0.0'",
-            )
-
-        try:
-            # ── Load both certificates ────────────────────────────────────────
-            leaf_cert = x509.load_pem_x509_certificate(cert_pem.encode())
-            root_cert = x509.load_pem_x509_certificate(root_pem.encode())
-
-            # ── Check leaf certificate expiry ─────────────────────────────────
-            import datetime
-            now = datetime.datetime.now(datetime.timezone.utc)
-            if leaf_cert.not_valid_after_utc < now:
-                return VerifyCertResult(
-                    valid=False,
-                    error="Certificate has expired",
-                )
-
-            if root_cert.not_valid_after_utc < now:
-                return VerifyCertResult(
-                    valid=False,
-                    error="Root CA certificate has expired",
-                )
-
-            # ── Verify leaf certificate algorithm OID ─────────────────────────
-            leaf_oid = leaf_cert.signature_algorithm_oid.dotted_string
-            if leaf_oid != _OID_ML_DSA_65:
-                return VerifyCertResult(
-                    valid=False,
-                    error=(
-                        f"Unsupported signature algorithm: {leaf_oid}. "
-                        f"Expected ML-DSA-65 ({_OID_ML_DSA_65})"
-                    ),
-                )
-
-            # ── Verify root CA algorithm OID ──────────────────────────────────
-            root_oid = root_cert.signature_algorithm_oid.dotted_string
-            if root_oid != _OID_ML_DSA_65:
-                return VerifyCertResult(
-                    valid=False,
-                    error=(
-                        f"Unsupported root CA algorithm: {root_oid}. "
-                        f"Expected ML-DSA-65 ({_OID_ML_DSA_65})"
-                    ),
-                )
-
-            # ── Verify leaf certificate signature using root CA public key ─────
-            # root_cert.public_key() returns an MLDSA65PublicKey for ML-DSA-65 certs.
-            # MLDSA65PublicKey.verify(signature, data) — no algorithm parameter,
-            # unlike ECDSA/RSA. Raises InvalidSignature on failure, None on success.
-            root_cert.public_key().verify(
-                leaf_cert.signature,
-                leaf_cert.tbs_certificate_bytes,
-            )
-
-            return VerifyCertResult(valid=True, cert=cert_pem)
-
-        except InvalidSignature:
-            return VerifyCertResult(
-                valid=False,
-                error="Invalid certificate signature — not signed by this root CA",
-            )
-        except Exception as exc:
-            return VerifyCertResult(
-                valid=False,
-                error=str(exc),
-            )
+        return _verify_x509_cert(cert_pem, root_pem)
 
     def verify_crl(
         self,
@@ -978,7 +809,7 @@ class CA:
         ----------
         cert : PQCert | str
             For pqcert CAs: pass the PQCert dataclass (uses PQCert.id).
-            For x509 CAs:   pass the certId string (from CaIssueMeta.certId).
+            For x509 CAs:   pass the PEM string of the certificate, or its certId.
             Also accepts a certId string for pqcert CAs.
         crl : list[CrlEntry]
             The CRL entries from get_crl().crl.
@@ -1004,5 +835,5 @@ class CA:
         >>> if pq.ca.is_cert_revoked(result.meta.certId, crl_result.crl):
         ...     raise PermissionError("Device revoked")
         """
-        cert_id = cert if isinstance(cert, str) else cert.id
-        return any(entry.certId == cert_id for entry in crl)
+        return _is_cert_revoked(cert, crl)
+

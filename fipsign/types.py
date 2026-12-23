@@ -482,6 +482,7 @@ class CrlEntry:
     certId:    str
     revokedAt: int
     reason:    Optional[str]
+    serial:    Optional[str] = None  # X.509 CAs: the serial number of the revoked certificate, in hex
 
 
 @dataclass
@@ -548,6 +549,49 @@ class VerifyCertResult:
     valid: bool
     cert:  Optional[Union[PQCert, str]] = None  # PQCert for pqcert, str (PEM) for x509
     error: Optional[str]                = None
+    # Who the certificate belongs to. Only when valid.
+    certId:    Optional[str] = None
+    subject:   Optional[str] = None
+    publicKey: Optional[str] = None
+    expiresAt: Optional[int] = None
+
+
+@dataclass
+class CaRootResult:
+    """Returned by ca.get_root()."""
+    caId:            str
+    subject:         str
+    format:          str
+    expiresAt:       int
+    rootCertificate: Union[PQCert, str]  # PQCert for pqcert, str (PEM) for x509
+
+
+@dataclass
+class CaAuthResult:
+    """
+    Returned by ca.authenticate(). Never raises — check ``valid``.
+
+    Attributes
+    ----------
+    valid : bool
+        True if the certificate is from your CA and in date, whoever presented it holds its private key, and it
+        has not been revoked.
+    certId, subject, publicKey, expiresAt, meta
+        Who it is. Only when valid.
+    code : str | None
+        Why not: INVALID_ARGUMENT, INVALID_CERT, CERT_EXPIRED, CERT_NOT_YET_VALID, INVALID_SIGNATURE,
+        CERT_REVOKED, CRL_UNAVAILABLE, INVALID_CRL or CRL_TOO_OLD.
+    error : str | None
+        The same, for your logs.
+    """
+    valid:     bool
+    certId:    Optional[str]            = None
+    subject:   Optional[str]            = None
+    publicKey: Optional[str]            = None
+    expiresAt: Optional[int]            = None
+    meta:      Optional[Dict[str, Any]] = None
+    code:      Optional[str]            = None
+    error:     Optional[str]            = None
 
 
 @dataclass
