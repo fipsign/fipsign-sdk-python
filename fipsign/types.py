@@ -248,6 +248,9 @@ class UsageResult:
 
 WebhookEventType = Literal[
     "token.revoked",
+    "certificate.revoked",
+    "certificate.expiring",
+    "ca.changed",
     "keys.rotated",
     "api_key.created",
     "api_key.revoked",
@@ -308,6 +311,10 @@ class HealthResult:
 #   see ca.py and README for usage and the seed-vs-expanded-key distinction.
 
 CaFormat = Literal["pqcert", "x509"]
+CaAlgorithm = Literal["ML-DSA-65", "ML-DSA-87"]
+# "active": the CA that issues. "retired": replaced, its certificates keep being valid. "compromised": nothing it
+# signed is to be accepted.
+CaStatus = Literal["active", "retired", "compromised"]
 
 
 @dataclass
@@ -356,6 +363,24 @@ class PQCert:
             expiresAt = data.get("expiresAt"),
             meta      = data.get("meta"),
         )
+
+
+def _root_result(data: Dict[str, Any]) -> CaRootResult:
+    """The answer of GET /ca/root."""
+    root = data.get("rootCertificate")
+    return CaRootResult(
+        caId=data.get("caId"), subject=data.get("subject"), format=data.get("format"),
+        expiresAt=data.get("expiresAt"), algorithm=data.get("algorithm"),
+        rootCertificate=None if root is None else _parse_certificate(root),
+        acceptedRoots=[_parse_certificate(r) for r in data.get("acceptedRoots", [])],
+        cas=[
+            CaInfo(
+                caId=c["caId"], subject=c["subject"], format=c["format"], algorithm=c["algorithm"],
+                status=c["status"], expiresAt=c["expiresAt"], keyId=c["keyId"],
+            )
+            for c in data.get("cas", [])
+        ],
+    )
 
 
 def _parse_certificate(raw: Any) -> Union[PQCert, str]:
@@ -441,6 +466,7 @@ class CaCertStatus:
     expired:   bool
     revokedAt: Optional[int]
     expiresAt: int
+    caStatus:  Optional[str] = None   # what became of the CA that issued it (CaStatus)
 
 
 @dataclass
@@ -557,13 +583,32 @@ class VerifyCertResult:
 
 
 @dataclass
+class CaInfo:
+    """One CA of the project, as ca.get_root() lists it."""
+    caId:      str
+    subject:   str
+    format:    str
+    algorithm: str
+    status:    str   # CaStatus
+    expiresAt: int
+    keyId:     str   # names the CA by its public key: what ca.get_crl(key_id=...) takes
+
+
+@dataclass
 class CaRootResult:
-    """Returned by ca.get_root()."""
-    caId:            str
-    subject:         str
-    format:          str
-    expiresAt:       int
-    rootCertificate: Union[PQCert, str]  # PQCert for pqcert, str (PEM) for x509
+    """
+    Returned by ca.get_root(). The first fields are of the CA that issues today, and are None after a CA was declared
+    compromised, until another one is made.
+    """
+    caId:            Optional[str]
+    subject:         Optional[str]
+    format:          Optional[str]
+    expiresAt:       Optional[int]
+    rootCertificate: Optional[Union[PQCert, str]]  # PQCert for pqcert, str (PEM) for x509
+    algorithm:       Optional[str]               = None
+    # What a verifier should accept today: the root of the active CA and of the retired ones.
+    acceptedRoots:   List[Union[PQCert, str]]    = field(default_factory=list)
+    cas:             List[CaInfo]                = field(default_factory=list)
 
 
 @dataclass
@@ -580,7 +625,7 @@ class CaAuthResult:
         Who it is. Only when valid.
     code : str | None
         Why not: INVALID_ARGUMENT, INVALID_CERT, CERT_EXPIRED, CERT_NOT_YET_VALID, INVALID_SIGNATURE,
-        CERT_REVOKED, CRL_UNAVAILABLE, INVALID_CRL or CRL_TOO_OLD.
+        CERT_REVOKED, CRL_UNAVAILABLE, INVALID_CRL, CRL_TOO_OLD or CA_COMPROMISED.
     error : str | None
         The same, for your logs.
     """

@@ -63,12 +63,12 @@ from .types import (
     # health
     HealthResult,
     # CA
-    PQCert, CaFormat,
+    PQCert, CaFormat, CaAlgorithm, CaStatus,
     CaIssueResult, CaIssueMeta, CaIssueUsage,
     CaRevokeCertResult,
     CaGetCertResult, CaGetCertMeta, CaCertStatus,
     CaGetCrlResult, CrlEntry,
-    CaRootResult, CaAuthResult,
+    CaRootResult, CaInfo, CaAuthResult,
     VerifyCertResult, VerifyCrlResult,
     # Mandate
     Mandate, MandateStatus,
@@ -127,12 +127,12 @@ __all__ = [
     # health
     "HealthResult",
     # CA
-    "PQCert", "CaFormat",
+    "PQCert", "CaFormat", "CaAlgorithm", "CaStatus",
     "CaIssueResult", "CaIssueMeta", "CaIssueUsage",
     "CaRevokeCertResult",
     "CaGetCertResult", "CaGetCertMeta", "CaCertStatus",
     "CaGetCrlResult", "CrlEntry",
-    "CaRootResult", "CaAuthResult",
+    "CaRootResult", "CaInfo", "CaAuthResult",
     "VerifyCertResult", "VerifyCrlResult",
     # Mandate
     "Mandate", "MandateStatus",
@@ -169,4 +169,4 @@ try:
     from importlib.metadata import version as _version
     __version__ = _version("fipsign-sdk")
 except Exception:
-    __version__ = "0.25.0"  # fallback si el paquete no está instalado
+    __version__ = "0.26.0"  # fallback si el paquete no está instalado

@@ -315,7 +315,7 @@ class PQAuth:
         Revoking an already-revoked token returns success without consuming
         an extra token — the operation is idempotent.
 
-        Token cost: see https://fipsign.dev/guide#cost02
+        Free — no token cost.
 
         Parameters
         ----------
@@ -369,7 +369,7 @@ class PQAuth:
 
         Needs a key with full access or with the "Tokens" permissions.
 
-        Token cost: see https://fipsign.dev/guide#cost02
+        Free — no token cost.
 
         Parameters
         ----------
