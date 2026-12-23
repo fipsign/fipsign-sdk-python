@@ -1,0 +1,53 @@
+{
+ "cases": [
+  {
+   "name": "record",
+   "json": "{\"patient\":\"Jane Doe\",\"diagnosis\":\"confidential\",\"record_id\":\"MR-2026-4491\"}",
+   "salt": "69b47a65d710c42d42286209bac068ff1ac95cd5c4a7de5b90bace41885c2016",
+   "sha256": "eea13c71657067b2a1d9810e405c5a0330aa27a4f021f07c8f9ce5c00a0a04d9",
+   "hmacSha256": "1816e1e11ec8a4e6b550f751d6db9fb757d1285ad60c1a3227a0f9f5163a2deb"
+  },
+  {
+   "name": "nested, keys out of order",
+   "json": "{\"b\":[{\"z\":1,\"a\":null},true,false],\"a\":{\"y\":\"x\",\"10\":\"ten\",\"2\":\"two\"}}",
+   "salt": "227df0c5c2e6f665bd8cdf683fd51ff01afbc2710d543eb4e0533b72923ad07f",
+   "sha256": "7dece21d4c499401bf81036e9bcf06dc6bd6fcddb0df8a26399daf3432b5fc38",
+   "hmacSha256": "90adba6f2b54bada4e7da89162da4d207610ddda77146b2c9c7d4626f076779d"
+  },
+  {
+   "name": "non-ASCII text",
+   "json": "{\"nombre\":\"José Ñandú\",\"nota\":\"€ 10 😀\",\"esc\":\"line\\nbreak\\t\\u0001 \\\"q\\\"\"}",
+   "salt": "611a8f913d3edf143a15367752dddc322b5b13f4e7c54c5c5f3c23ef88afaac4",
+   "sha256": "5747a453e8abbecf910e0b951a8df41eac971e2d4abe127479b0794446efb4e2",
+   "hmacSha256": "33441748ff21d9354f59dcf93df2b70a4133e0145b940aa78ae4dbe1579ac315"
+  },
+  {
+   "name": "numbers",
+   "json": "[10.0, 0.00001, 1e21, 1e-7, -0.0, 299.99, 9007199254740991]",
+   "salt": "21f106b071bb2a903d7c596f78e0a455a03193830fd6e310c40435fbfcbcb232",
+   "sha256": "0d27866dc214b3b58210f6e44ae54cdfa3f1a7ff51719eab1415072391232b33",
+   "hmacSha256": "d9f0deca99db8314664efef0d0a22c7f7b518e6c6597dc557ec13017ff367cd3"
+  },
+  {
+   "name": "a string",
+   "json": "\"plain text\"",
+   "salt": "ce68a120eae14e02e799a322367d190dbef9838d61b7dd684647306788dd757c",
+   "sha256": "86696ae0a7dd4789bb5a8256f0a58a13243fe65bafb37c44f3c73e2228fd78b7",
+   "hmacSha256": "8ddb818618dc79390484f9015c0890f95646f127f1ccd925f5482bf68c2bc94c"
+  },
+  {
+   "name": "a key called __proto__",
+   "json": "{\"__proto__\":{\"admin\":true},\"a\":1}",
+   "salt": "47d8cd16c73da4748dbbca436d8a2d77122860109560aba1961e8114a1a63cd3",
+   "sha256": "2158273da7420b64420f062daa2c6b75e4315c83bb679555c8f5328c05fe6b8f",
+   "hmacSha256": "292ed1060a25ebfb0cc7070d7a9210241b7ee68ac1a285a0b32eb27fc71d5b7e"
+  },
+  {
+   "name": "empty object and list",
+   "json": "{\"o\":{},\"l\":[]}",
+   "salt": "ac47ed1d130840a19a238951055ce299f078fed108ebde3084f1514193ebe810",
+   "sha256": "111c683c055d4f0a50ce55366e2dfc66644f79266248039a271dd7e25cd5b104",
+   "hmacSha256": "5326f32eb4ee7cedb8e1dfc008be5f8e07e5a7d6ff1f90c77bae17344179cd84"
+  }
+ ]
+}

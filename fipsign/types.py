@@ -136,12 +136,16 @@ class VerifyResult:
 class ZesSignResult:
     """
     Returned by zes.sign() / AsyncZes.sign(). Same fields as SignResult,
-    plus the SHA-256 hex digest that was actually signed.
+    plus the hex digest that was actually signed and its salt.
+
+    ``salt`` is not part of the token and is never sent to the API: store it
+    with the data and pass it to verify(). None with ``salted=False``.
     """
     token: PQToken
     hash:  str
     meta:  SignMeta
     usage: SignUsage
+    salt:  Optional[str] = None
 
 
 @dataclass

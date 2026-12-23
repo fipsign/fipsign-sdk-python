@@ -23,6 +23,7 @@ from .ca import _verify_crl
 from .errors import PQAuthError
 from .utils import (
     api_error, canonicalize_for_signing, parse_retry_after, verify_failure_result, zes_hash,
+    ZES_SALTED_ALGORITHM, zes_match, zes_new_salt,
 )
 from .types import (
     CaGetCertMeta,
@@ -565,7 +566,7 @@ class AsyncZes:
     pq = AsyncPQAuth("pqa_your_key")
 
     result = await pq.zes.sign({"patient": "Jane Doe", "diagnosis": "confidential"})
-    check  = await pq.zes.verify(result.token, {"patient": "Jane Doe", "diagnosis": "confidential"})
+    check  = await pq.zes.verify(result.token, {"patient": "Jane Doe", "diagnosis": "confidential"}, result.salt)
     if not check.valid or not check.dataMatches:
         raise PermissionError("invalid or tampered")
     """
@@ -573,19 +574,43 @@ class AsyncZes:
     def __init__(self, client: "AsyncPQAuth") -> None:
         self._client = client
 
-    async def sign(self, data: Any, *, expires_in_seconds: Optional[int] = None) -> ZesSignResult:
+    async def sign(
+        self, data: Any, *, expires_in_seconds: Optional[int] = None, salted: bool = True
+    ) -> ZesSignResult:
         """
-        Hash ``data`` locally with SHA-256 (keys sorted recursively —
-        nested objects too) and sign only the hash. Costs 1 token, same
-        as sign().
+        Hash ``data`` locally (keys sorted recursively — nested objects too)
+        and sign only the hash. Costs 1 token, same as sign().
+
+        Parameters
+        ----------
+        data : Any
+            JSON-serializable data to hash. Never sent to the API. For a file,
+            pass a hash of the file as a string.
+        expires_in_seconds : int, optional
+            Token lifetime in seconds. Default: 3600 (1 hour).
+        salted : bool, optional
+            True (default): the hash is HMAC-SHA256 keyed with a new random
+            salt. False: plain SHA-256, only for data nobody can guess, or for
+            verifiers on fipsign-sdk 0.16.0 or older.
+
+        Returns
+        -------
+        ZesSignResult
+            .token — pass to zes.verify() or revoke()
+            .salt  — store it with the data and pass it to verify()
+            .hash  — the hex digest that was signed
+            .meta, .usage — same as SignResult
 
         Examples
         --------
         >>> result = await pq.zes.sign({"patient": "Jane Doe", "diagnosis": "confidential"})
         """
-        digest = zes_hash(data)
+        salt = zes_new_salt() if salted else None
+        digest = zes_hash(data, salt)
 
         kwargs: Dict[str, Any] = {"zes": True}
+        if salt is not None:
+            kwargs["zesAlg"] = ZES_SALTED_ALGORITHM
         if expires_in_seconds is not None:
             kwargs["expires_in_seconds"] = expires_in_seconds
 
@@ -596,31 +621,57 @@ class AsyncZes:
             hash=digest,
             meta=result.meta,
             usage=result.usage,
+            salt=salt,
         )
 
-    async def verify(self, token: PQToken, data: Any) -> ZesVerifyResult:
+    async def verify(self, token: PQToken, data: Any, salt: Optional[str] = None) -> ZesVerifyResult:
         """
-        Re-hash ``data`` locally and verify the token, confirming the
-        hash inside the token matches. ``data`` is never sent to the API.
+        Verify the token and confirm that the hash inside it matches ``data``.
+        ``data`` and ``salt`` are never sent to the API.
+
+        Parameters
+        ----------
+        token : PQToken
+            The token returned by zes.sign().
+        data : Any
+            The data to check against the token's hash.
+        salt : str, optional
+            The salt that zes.sign() returned. Unsalted tokens (salted=False,
+            or fipsign-sdk 0.16.0 or older) need none.
+
+        Returns
+        -------
+        ZesVerifyResult
+            .valid       — True if the token is cryptographically valid
+            .dataMatches — True if data hashes to the same value in the token.
+                           A wrong salt is just a mismatch.
+            .payload, .error, .failure, .retry_after — same as VerifyResult
+
+        Raises
+        ------
+        PQAuthError
+            code="MISSING_SALT" for a valid salted token without its salt.
+        TypeError
+            If ``data`` is not JSON serializable.
 
         Examples
         --------
-        >>> check = await pq.zes.verify(token, {"patient": "Jane Doe", "diagnosis": "confidential"})
+        >>> check = await pq.zes.verify(token, record, salt)
+        >>> if not check.valid or not check.dataMatches:
+        ...     raise PermissionError("invalid or tampered")
         """
-        digest = zes_hash(data)
+        canonicalize_for_signing(data)   # data that cannot be hashed fails before a call is spent
         result = await self._client.verify(token)
 
-        data_matches = bool(
-            result.valid
-            and result.payload is not None
-            and result.payload.get("sub") == "zes:" + digest
-        )
+        data_matches, error = False, result.error
+        if result.valid and result.payload is not None:
+            data_matches, error = zes_match(result.payload, data, salt)
 
         return ZesVerifyResult(
             valid=result.valid,
             dataMatches=data_matches,
             payload=result.payload,
-            error=result.error,
+            error=error,
             failure=result.failure,
             retry_after=result.retry_after,
         )
