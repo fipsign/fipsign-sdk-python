@@ -92,6 +92,7 @@ from .types import (
     MandateVoidResult,
     PQToken,
     _parse_mandate,
+    MandateStatus,
 )
 
 if TYPE_CHECKING:
@@ -117,13 +118,16 @@ def _mandate_path(mandate_id: str) -> str:
 
 
 def _list_path(
-    limit: Optional[int], cursor: Optional[str], agent_id: Optional[str] = None, issued_by: Optional[str] = None
+    limit: Optional[int], cursor: Optional[str], agent_id: Optional[str] = None, issued_by: Optional[str] = None,
+    status: Optional[MandateStatus] = None,
 ) -> str:
     params: List[Tuple[str, str]] = []
     if agent_id is not None:
         params.append(("agentId", agent_id))
     if issued_by is not None:
         params.append(("issuedBy", issued_by))
+    if status is not None:
+        params.append(("status", status))
     if limit is not None:
         params.append(("limit", str(limit)))
     if cursor is not None:
@@ -1052,6 +1056,7 @@ class MandateClient:
         *,
         agent_id: Optional[str] = None,
         issued_by: Optional[str] = None,
+        status: Optional[MandateStatus] = None,
     ) -> MandateListResult:
         """
         One page of this project's mandates, most recent first. Free — no
@@ -1070,6 +1075,10 @@ class MandateClient:
         agent_id, issued_by : str, optional
             Only the mandates of this agent, or emitted by this issuer. Keep the
             same filters when you pass a ``cursor``.
+        status : str, optional
+            Only the mandates that are in this status now, as each one reports
+            it: "active", "suspended", "revoked" (also by revoke_all() or an
+            emergency key rotation) or "expired".
 
         Returns
         -------
@@ -1091,11 +1100,12 @@ class MandateClient:
         >>> if page.nextCursor:
         ...     page = pq.mandate.list(limit=20, cursor=page.nextCursor)
         """
-        data = self._client._request("GET", _list_path(limit, cursor, agent_id, issued_by))
+        data = self._client._request("GET", _list_path(limit, cursor, agent_id, issued_by, status))
         return _parse_list_result(data)
 
     def list_all(
-        self, limit: Optional[int] = None, *, agent_id: Optional[str] = None, issued_by: Optional[str] = None
+        self, limit: Optional[int] = None, *, agent_id: Optional[str] = None, issued_by: Optional[str] = None,
+        status: Optional[MandateStatus] = None,
     ) -> Iterator[MandateState]:
         """
         Every mandate of this project, most recent first, following the pages
@@ -1111,10 +1121,12 @@ class MandateClient:
         --------
         >>> for m in pq.mandate.list_all():
         ...     print(m.id, m.status)
+        >>> for m in pq.mandate.list_all(status="active"):
+        ...     print(m.id)
         """
         cursor: Optional[str] = None
         while True:
-            page = self.list(limit=limit, cursor=cursor, agent_id=agent_id, issued_by=issued_by)
+            page = self.list(limit=limit, cursor=cursor, agent_id=agent_id, issued_by=issued_by, status=status)
             yield from page.mandates
             if page.nextCursor is None:
                 return

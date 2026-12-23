@@ -76,6 +76,7 @@ from .types import (
     ZesVerifyResult,
     _parse_certificate,
     _parse_mandate,
+    MandateStatus,
 )
 from .types import Mandate as MandateState
 from .mandate import (
@@ -847,16 +848,18 @@ class AsyncMandate:
         *,
         agent_id: Optional[str] = None,
         issued_by: Optional[str] = None,
+        status: Optional[MandateStatus] = None,
     ) -> MandateListResult:
         """
         One page of this project's mandates, most recent first. Free.
         See MandateClient.list() for full docs.
         """
-        data = await self._client._request("GET", _mandate_list_path(limit, cursor, agent_id, issued_by))
+        data = await self._client._request("GET", _mandate_list_path(limit, cursor, agent_id, issued_by, status))
         return _mandate_parse_list_result(data)
 
     async def list_all(
-        self, limit: Optional[int] = None, *, agent_id: Optional[str] = None, issued_by: Optional[str] = None
+        self, limit: Optional[int] = None, *, agent_id: Optional[str] = None, issued_by: Optional[str] = None,
+        status: Optional[MandateStatus] = None,
     ) -> AsyncIterator[MandateState]:
         """
         Every mandate of this project, following the pages for you. Free.
@@ -869,7 +872,7 @@ class AsyncMandate:
         """
         cursor: Optional[str] = None
         while True:
-            page = await self.list(limit=limit, cursor=cursor, agent_id=agent_id, issued_by=issued_by)
+            page = await self.list(limit=limit, cursor=cursor, agent_id=agent_id, issued_by=issued_by, status=status)
             for m in page.mandates:
                 yield m
             if page.nextCursor is None:
