@@ -9,23 +9,54 @@ from __future__ import annotations
 import asyncio
 import base64
 import datetime
+import hashlib
 import secrets
 import threading
 import time
 from dataclasses import dataclass
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Union
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple, Union
 
 from cryptography import x509
 from cryptography.exceptions import InvalidSignature
-from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PrivateKey, MLDSA65PublicKey
+from cryptography.hazmat.primitives.asymmetric.mldsa import (
+    MLDSA65PrivateKey,
+    MLDSA65PublicKey,
+    MLDSA87PrivateKey,
+    MLDSA87PublicKey,
+)
 from cryptography.x509.oid import NameOID
 
 from .errors import PQAuthError
 from .types import CaAuthResult, CaGetCrlResult, CrlEntry, PQCert, VerifyCertResult, VerifyCrlResult
 from .utils import canonicalize_for_signing
 
-# OID for ML-DSA-65 per RFC 9881
-_OID_ML_DSA_65 = "2.16.840.1.101.3.4.3.18"
+
+@dataclass(frozen=True)
+class _MlDsa:
+    """ML-DSA as a CA uses it: OID (RFC 9881), key classes and the length of the expanded private key."""
+    name:     str
+    oid:      str
+    public:   Any
+    private:  Any
+    expanded: int
+
+
+_CA_ALGORITHMS = {
+    a.name: a for a in (
+        _MlDsa("ML-DSA-65", "2.16.840.1.101.3.4.3.18", MLDSA65PublicKey, MLDSA65PrivateKey, 4032),
+        _MlDsa("ML-DSA-87", "2.16.840.1.101.3.4.3.19", MLDSA87PublicKey, MLDSA87PrivateKey, 4896),
+    )
+}
+_EXPECTED = "ML-DSA-65 or ML-DSA-87"
+
+
+def _by_oid(oid: str) -> Optional[_MlDsa]:
+    return next((a for a in _CA_ALGORITHMS.values() if a.oid == oid), None)
+
+
+def _of_key(key: Any) -> Optional[_MlDsa]:
+    return next((a for a in _CA_ALGORITHMS.values() if isinstance(key, a.public)), None)
+
 
 _CLOCK_SKEW_SECONDS = 300          # a verifier whose clock is a little behind still takes a certificate just issued
 _CRL_RENEW_SECONDS = 300           # ask for the revocation list again after this
@@ -51,6 +82,7 @@ class _Holder:
     expiresAt: Optional[int]
     serial:    Optional[str]            = None   # X.509
     meta:      Optional[Dict[str, Any]] = None
+    algorithm: str                      = "ML-DSA-65"   # of the holder's key
 
 
 # ─── Reading certificates ─────────────────────────────────────────────────────
@@ -95,16 +127,19 @@ def _check_pqcert(cert: Any, root: Any) -> _Holder:
     if cert.expiresAt is not None and cert.expiresAt < now:
         raise _Refused("CERT_EXPIRED", "Certificate has expired")
 
-    # ML-DSA-65 by the CA over the canonical JSON of the certificate without its signature (meta included).
+    # ML-DSA by the CA over the canonical JSON of the certificate without its signature (meta included).
+    signed_by = _CA_ALGORITHMS.get(root.algorithm)
+    if signed_by is None or cert.algorithm not in _CA_ALGORITHMS:
+        raise _Refused("INVALID_CERT", f"Unsupported certificate algorithm. Expected {_EXPECTED}")
     unsigned = cert.to_dict()
     unsigned.pop("signature", None)
     try:
-        key = MLDSA65PublicKey.from_public_bytes(base64.b64decode(root.publicKey))
+        key = signed_by.public.from_public_bytes(base64.b64decode(root.publicKey))
         key.verify(base64.b64decode(cert.signature), canonicalize_for_signing(unsigned).encode("utf-8"))
     except Exception:
         raise _Refused("INVALID_CERT", "Invalid certificate signature") from None
 
-    return _Holder(cert.id, cert.subject, cert.publicKey, cert.expiresAt, meta=cert.meta)
+    return _Holder(cert.id, cert.subject, cert.publicKey, cert.expiresAt, meta=cert.meta, algorithm=cert.algorithm)
 
 
 def _is_ca(cert: "x509.Certificate") -> bool:
@@ -127,11 +162,18 @@ def _check_x509(cert_pem: str, root_pem: str) -> _Holder:
         raise _Refused("CERT_NOT_YET_VALID", "Certificate is not valid yet")
 
     cert_oid = cert.signature_algorithm_oid.dotted_string
-    if cert_oid != _OID_ML_DSA_65:
-        raise _Refused("INVALID_CERT", f"Unsupported signature algorithm: {cert_oid}. Expected ML-DSA-65 ({_OID_ML_DSA_65})")
+    signed_by = _by_oid(cert_oid)
+    if signed_by is None:
+        raise _Refused("INVALID_CERT", f"Unsupported signature algorithm: {cert_oid}. Expected {_EXPECTED}")
     root_oid = root.signature_algorithm_oid.dotted_string
-    if root_oid != _OID_ML_DSA_65:
-        raise _Refused("INVALID_CERT", f"Unsupported root CA algorithm: {root_oid}. Expected ML-DSA-65 ({_OID_ML_DSA_65})")
+    root_key = _of_key(root.public_key())
+    if root_key is None or root_key.oid != root_oid:
+        raise _Refused("INVALID_CERT", f"Unsupported root CA algorithm: {root_oid}. Expected {_EXPECTED}")
+    if signed_by != root_key:
+        raise _Refused("INVALID_CERT", "Invalid certificate signature — not signed by this root CA")
+    holder_key = _of_key(cert.public_key())
+    if holder_key is None:
+        raise _Refused("INVALID_CERT", f"The certificate does not hold an {_EXPECTED} key")
 
     if not _is_ca(root):
         raise _Refused("INVALID_CERT", "The root certificate is not a CA certificate")
@@ -153,6 +195,7 @@ def _check_x509(cert_pem: str, root_pem: str) -> _Holder:
         publicKey = base64.b64encode(cert.public_key().public_bytes_raw()).decode(),
         expiresAt = int(cert.not_valid_after_utc.timestamp()),
         serial    = serial,
+        algorithm = holder_key.name,
     )
 
 
@@ -242,8 +285,10 @@ def _crl_check(crl: Any, root: Any) -> int:
         or not isinstance(generated_at, int) or isinstance(generated_at, bool)
     ):
         raise _CrlInvalid("Malformed list: caId, generatedAt and revokedCerts are required")
-    if signed.get("algorithm") != "ML-DSA-65":
-        raise _CrlInvalid(f"Unsupported algorithm: {signed.get('algorithm')}. Expected ML-DSA-65")
+    named = signed.get("algorithm")
+    algorithm = _CA_ALGORITHMS.get(named) if isinstance(named, str) else None
+    if algorithm is None:
+        raise _CrlInvalid(f"Unsupported algorithm: {named}. Expected {_EXPECTED}")
 
     # ── The public key of the CA, from its root certificate ──────────────────────────────────────────────────
     fmt = signed.get("format")
@@ -260,9 +305,9 @@ def _crl_check(crl: Any, root: Any) -> int:
         if ca_id != root.id:
             raise _CrlInvalid("This list was not issued by this CA")
         try:
-            public_key = MLDSA65PublicKey.from_public_bytes(base64.b64decode(root.publicKey, validate=True))
+            public_key = algorithm.public.from_public_bytes(base64.b64decode(root.publicKey, validate=True))
         except Exception:
-            raise _CrlInvalid("The CA_ROOT certificate has a publicKey that is not a valid ML-DSA-65 key") from None
+            raise _CrlInvalid(f"The CA_ROOT certificate has a publicKey that is not a valid {algorithm.name} key") from None
     elif fmt == "x509":
         if not isinstance(root, str):
             raise _CrlInvalid("This list is from an X.509 CA: pass its root certificate in PEM form (a string)")
@@ -272,14 +317,14 @@ def _crl_check(crl: Any, root: Any) -> int:
             public_key = root_cert.public_key()
         except Exception:
             raise _CrlInvalid("The root certificate could not be read: pass the PEM of the CA root certificate") from None
-        if root_oid != _OID_ML_DSA_65:
-            raise _CrlInvalid(f"Unsupported root CA algorithm: {root_oid}. Expected ML-DSA-65 ({_OID_ML_DSA_65})")
-        if not isinstance(public_key, MLDSA65PublicKey):
-            raise _CrlInvalid("The root certificate does not hold an ML-DSA-65 public key")
+        if _by_oid(root_oid) is None:
+            raise _CrlInvalid(f"Unsupported root CA algorithm: {root_oid}. Expected {_EXPECTED}")
+        if not isinstance(public_key, algorithm.public):
+            raise _CrlInvalid(f"The root certificate does not hold an {algorithm.name} public key")
     else:
         raise _CrlInvalid(f"Unknown list format: {fmt}")
 
-    # ── The signature: ML-DSA-65 over the canonical JSON of the list without its signature ────────────────────
+    # ── The signature: ML-DSA over the canonical JSON of the list without its signature ────────────────────
     try:
         message = canonicalize_for_signing({k: v for k, v in signed.items() if k != "signature"}).encode("utf-8")
     except Exception:
@@ -341,6 +386,7 @@ def sign_challenge(
         The device's own certificate: a PQCert (or its dict), or an X.509 PEM string.
     secret_key : str
         The private key that goes with it, as ``generate_key_pair()`` returns it (the 32-byte seed, in base64).
+        ML-DSA-65 or ML-DSA-87: the certificate says which.
     challenge : str
         The challenge the service sent.
     audience : str
@@ -361,57 +407,111 @@ def sign_challenge(
     _require_text(secret_key, "secret_key")
     if isinstance(certificate, str):
         cert_id: Any = f"cert_{_serial_of_pem(certificate)}"
-    elif isinstance(certificate, dict):
-        cert_id = certificate.get("id")
+        found = _of_key(x509.load_pem_x509_certificate(certificate.encode()).public_key())
     else:
-        cert_id = getattr(certificate, "id", None)
+        if isinstance(certificate, dict):
+            cert_id, named = certificate.get("id"), certificate.get("algorithm", "ML-DSA-65")
+        else:
+            cert_id, named = getattr(certificate, "id", None), getattr(certificate, "algorithm", "ML-DSA-65")
+        found = _CA_ALGORITHMS.get(named) if isinstance(named, str) else None
     _require_text(cert_id, "certificate")
+    if found is None:
+        raise PQAuthError(f"Unsupported certificate algorithm. Expected {_EXPECTED}", "UNSUPPORTED_ALGORITHM")
 
     try:
         key = base64.b64decode(secret_key, validate=True)
     except Exception:
         raise PQAuthError("secret_key is not valid base64", "INVALID_SECRET_KEY") from None
-    if len(key) == 4032:
+    if len(key) == found.expanded:
         raise PQAuthError(
-            "This is the expanded private key of the JavaScript SDK (4032 bytes). Python signs with the 32-byte seed: "
-            "make the device keys with generate_key_pair() of this SDK, or sign with the JavaScript SDK.",
+            f"This is the expanded private key of the JavaScript SDK ({found.expanded} bytes). Python signs with the "
+            "32-byte seed: make the device keys with generate_key_pair() of this SDK, or sign with the JavaScript SDK.",
             "INVALID_SECRET_KEY",
         )
     if len(key) != 32:
-        raise PQAuthError(f"secret_key is not an ML-DSA-65 seed ({len(key)} bytes; expected 32)", "INVALID_SECRET_KEY")
-    signature = MLDSA65PrivateKey.from_seed_bytes(key).sign(_challenge_message(cert_id, audience, challenge))
+        raise PQAuthError(f"secret_key is not an {found.name} seed ({len(key)} bytes; expected 32)", "INVALID_SECRET_KEY")
+    signature = found.private.from_seed_bytes(key).sign(_challenge_message(cert_id, audience, challenge))
     return base64.b64encode(signature).decode()
 
 
-def _check_presented(certificate: Any, root_certificate: Any, challenge: Any, audience: Any, signature: Any) -> _Holder:
-    """Everything about an attempt that does not depend on the revocation list."""
+def _check_against_root(certificate: Any, root: Any) -> _Holder:
+    if certificate is None or root is None or isinstance(certificate, str) != isinstance(root, str):
+        raise _Refused("INVALID_ARGUMENT", '"certificate" and "root_certificate" are required, both of the same format')
+    return _check_x509(certificate, root) if isinstance(certificate, str) else _check_pqcert(certificate, root)
+
+
+def _field(value: Any, name: str) -> Any:
+    return value.get(name) if isinstance(value, dict) else getattr(value, name, None)
+
+
+def _possible_issuers(certificate: Any, roots: List[Any]) -> List[Any]:
+    """The roots, among several, that could have issued this certificate: same format, and the CA it names."""
+    if not isinstance(certificate, str):
+        return [r for r in roots if isinstance(r, (PQCert, dict)) and _field(r, "id") == _field(certificate, "caId")]
+    issuer = _load_pem(certificate, "INVALID_CERT", "Not an X.509 certificate in PEM form").issuer
+    return [
+        r for r in roots
+        if isinstance(r, str)
+        and _load_pem(r, "INVALID_ARGUMENT", "root_certificate is not a certificate in PEM form").subject == issuer
+    ]
+
+
+def _check_presented(
+    certificate: Any, root_certificate: Any, challenge: Any, audience: Any, signature: Any
+) -> Tuple[_Holder, Any]:
+    """Everything about an attempt that does not depend on the revocation list. Returns who it is and the root of
+    the CA that issued the certificate."""
     for value, name in ((challenge, "challenge"), (audience, "audience"), (signature, "signature")):
         if not isinstance(value, str) or not value:
             raise _Refused("INVALID_ARGUMENT", f'"{name}" is required')
-    if certificate is None or root_certificate is None or isinstance(certificate, str) != isinstance(root_certificate, str):
-        raise _Refused("INVALID_ARGUMENT", '"certificate" and "root_certificate" are required, both of the same format')
+    roots = list(root_certificate) if isinstance(root_certificate, (list, tuple)) else [root_certificate]
+    if not roots:
+        raise _Refused("INVALID_ARGUMENT", '"root_certificate" is required')
 
-    if isinstance(certificate, str):
-        holder = _check_x509(certificate, root_certificate)
+    # After a CA is replaced there are two roots, maybe with the same name: each one that could be is tried.
+    failure = _Refused("INVALID_CERT", "Certificate was not issued by any of these CAs")
+    for root in roots if len(roots) == 1 else _possible_issuers(certificate, roots):
+        try:
+            holder = _check_against_root(certificate, root)
+            break
+        except _Refused as exc:
+            failure = exc
     else:
-        holder = _check_pqcert(certificate, root_certificate)
+        raise failure
 
     try:
-        key = MLDSA65PublicKey.from_public_bytes(base64.b64decode(holder.publicKey, validate=True))
+        key = _CA_ALGORITHMS[holder.algorithm].public.from_public_bytes(base64.b64decode(holder.publicKey, validate=True))
         key.verify(base64.b64decode(signature, validate=True), _challenge_message(holder.certId, audience, challenge))
     except (InvalidSignature, ValueError):
         raise _Refused(
             "INVALID_SIGNATURE", "The answer to the challenge was not signed with the private key of this certificate"
         ) from None
-    return holder
+    return holder, root
+
+
+def _key_id(root: Any) -> str:
+    """How FIPSign names a CA (the Subject Key Identifier of its X.509 root): 20 bytes of SHA-256 of its public key."""
+    if isinstance(root, str):
+        key: Any = x509.load_pem_x509_certificate(root.encode()).public_key()
+        public_key = key.public_bytes_raw()
+    else:
+        public_key = base64.b64decode(_field(root, "publicKey"))
+    return hashlib.sha256(public_key).hexdigest()[:40]
 
 
 def _judge_revocation(holder: _Holder, crl: Any, root_certificate: Any, max_age: int) -> CaAuthResult:
-    """The last check: the list is the one this CA signed, recent enough, and the certificate is not in it."""
-    try:
-        generated_at = _crl_check(crl, root_certificate)
-    except Exception as exc:  # noqa: BLE001
-        return CaAuthResult(valid=False, code="INVALID_CRL", error=str(exc))
+    """The last check: the list is the one this CA signed, recent enough, and the certificate is not in it.
+    With the lists of several CAs, the one signed by the CA that issued the certificate is used."""
+    failure = "No revocation list was given"
+    for one in crl if isinstance(crl, (list, tuple)) else [crl]:
+        try:
+            generated_at = _crl_check(one, root_certificate)
+            crl = one
+            break
+        except Exception as exc:  # noqa: BLE001
+            failure = str(exc)
+    else:
+        return CaAuthResult(valid=False, code="INVALID_CRL", error=failure)
     if time.time() - generated_at > max_age:
         return CaAuthResult(valid=False, code="CRL_TOO_OLD", error=f"The revocation list is older than {max_age} seconds")
 
@@ -428,12 +528,13 @@ def _judge_revocation(holder: _Holder, crl: Any, root_certificate: Any, max_age:
 # ─── The revocation list that authenticate() keeps ────────────────────────────
 
 class _ListKept:
-    """What the sync and async caches decide alike."""
+    """What the sync and async caches decide alike. It holds the list of one CA."""
 
     def __init__(self) -> None:
         self.value: Optional[CaGetCrlResult] = None
         self.loaded_at = 0.0
         self.asked_at = 0.0
+        self.compromised: Optional[PQAuthError] = None   # final: a CA does not stop being compromised
 
     def usable(self, max_age: int) -> bool:
         return self.value is not None and time.time() - self.value.generatedAt <= max_age
@@ -443,6 +544,19 @@ class _ListKept:
         now = time.time()
         return now - self.loaded_at < _CRL_RENEW_SECONDS or now - self.asked_at < _CRL_ASK_GAP_SECONDS
 
+    def check_not_compromised(self) -> None:
+        if self.compromised is not None:
+            raise self.compromised.with_traceback(None)
+
+    def failed(self, exc: Exception, usable: bool) -> CaGetCrlResult:
+        """A renewal that fails keeps a list that is still young enough, unless it says the CA is compromised."""
+        if isinstance(exc, PQAuthError) and exc.server_code == "ca_compromised":
+            self.compromised, self.value = exc, None
+            raise exc
+        if usable:
+            return self.value  # type: ignore[return-value]
+        raise exc
+
 
 class _RevocationList(_ListKept):
     def __init__(self) -> None:
@@ -451,16 +565,15 @@ class _RevocationList(_ListKept):
 
     def get(self, load: Callable[[], CaGetCrlResult], max_age: int) -> CaGetCrlResult:
         with self._lock:
+            self.check_not_compromised()
             usable = self.usable(max_age)
             if usable and self.fresh():
                 return self.value  # type: ignore[return-value]
             self.asked_at = time.time()
             try:
                 value = load()
-            except Exception:
-                if usable:          # a renewal that fails keeps a list that is still young enough
-                    return self.value  # type: ignore[return-value]
-                raise
+            except Exception as exc:
+                return self.failed(exc, usable)
             self.value, self.loaded_at = value, time.time()
             return value
 
@@ -474,15 +587,14 @@ class _AsyncRevocationList(_ListKept):
         if self._lock is None:
             self._lock = asyncio.Lock()
         async with self._lock:
+            self.check_not_compromised()
             usable = self.usable(max_age)
             if usable and self.fresh():
                 return self.value  # type: ignore[return-value]
             self.asked_at = time.time()
             try:
                 value = await load()
-            except Exception:
-                if usable:
-                    return self.value  # type: ignore[return-value]
-                raise
+            except Exception as exc:
+                return self.failed(exc, usable)
             self.value, self.loaded_at = value, time.time()
             return value

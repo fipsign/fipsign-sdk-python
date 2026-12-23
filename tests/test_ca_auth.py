@@ -64,15 +64,18 @@ def ser(value: object) -> str:
 
 # ─── A stub FIPSign ───────────────────────────────────────────────────────────
 
-STUB = {"answer": {}, "status": 200, "requests": 0}
+STUB: dict = {"answer": {}, "status": 200, "requests": 0, "route": None, "asked": []}
 
 
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):  # noqa: N802
         STUB["requests"] += 1
+        STUB["asked"].append(self.path)
         time.sleep(0.05)
-        body = json.dumps(STUB["answer"]).encode()
-        self.send_response(STUB["status"])
+        # "route" answers by address, when a test needs more than one list
+        status, answer = STUB["route"](self.path) if STUB["route"] else (STUB["status"], STUB["answer"])
+        body = json.dumps(answer).encode()
+        self.send_response(status)
         self.send_header("content-type", "application/json")
         self.send_header("content-length", str(len(body)))
         self.end_headers()
@@ -377,6 +380,183 @@ def run_cache(port: int) -> None:
     asyncio.run(run_async())
 
 
+# ─── ML-DSA-87 ────────────────────────────────────────────────────────────────
+
+def client_for(port: int) -> PQAuth:
+    return PQAuth(api_key="pqa_" + "0" * 64, base_url=f"http://127.0.0.1:{port}")
+
+
+def sign_error(**args) -> str | None:
+    try:
+        sign_challenge(challenge="c", audience="a", **args)
+        return None
+    except PQAuthError as exc:
+        return exc.code
+
+
+def run_mldsa87(fmt: str, port: int) -> None:
+    f = FX["mldsa87"][fmt]
+    print(f"\nML-DSA-87, {fmt}")
+    pq = client_for(port)
+    good = f["seeded"]
+
+    def refused(name: str, options: dict, code: str) -> None:
+        r = pq.ca.authenticate(**options)
+        check(name, r.valid is False and r.code == code, r)
+
+    who = pq.ca.authenticate(**attempt(f, good))
+    check("the holder of a certificate of an ML-DSA-87 CA is recognized",
+          who.valid and who.subject == "door-89" and who.publicKey == good["publicKey"], who)
+    for sdk_name, answered in f["answers"].items():
+        r = pq.ca.authenticate(**{**attempt(f, good), **answered})
+        check(f"the ML-DSA-87 answer of a device that runs the {sdk_name} SDK is recognized",
+              r.valid and r.subject == "door-89", r)
+    refused("a revoked one", attempt(f, good, certificate=f["revoked"]["certificate"],
+                                     signature=b64(bytes(4627))), "INVALID_SIGNATURE")
+    refused("the answer to another challenge", attempt(f, good, challenge=create_challenge()), "INVALID_SIGNATURE")
+    refused("the root of an ML-DSA-65 CA", attempt(f, good, root_certificate=FX[fmt]["root"]), "INVALID_CERT")
+    check("the list verifies with verify_crl()", pq.ca.verify_crl(f["crl"], f["root"]).valid)
+    check("and not with the root of another CA", not pq.ca.verify_crl(f["crl"], FX[fmt]["root"]).valid)
+    alone = (pq.ca.verify_cert(f["good"]["certificate"], f["root"]) if fmt == "pqcert"
+             else pq.ca.verify_x509_cert(f["good"]["certificate"], f["root"]))
+    check("the certificate alone verifies", alone.valid and alone.certId == f["good"]["certId"], alone)
+    serve({"success": True, "crl": f["crl"]})
+    listed = client_for(port).ca.get_crl()
+    check("the revoked certificate is in the list", client_for(port).ca.is_cert_revoked(f["revoked"]["certId"], listed.crl))
+
+
+def run_keys() -> None:
+    big = generate_key_pair("ML-DSA-87")
+    check("generate_key_pair(): ML-DSA-87 keys",
+          len(base64.b64decode(big.publicKey)) == 2592 and len(base64.b64decode(big.secretKey)) == 32)
+    check("and ML-DSA-65 by default", len(base64.b64decode(generate_key_pair().publicKey)) == 1952)
+    try:
+        generate_key_pair("ML-DSA-44")
+        code = ""
+    except PQAuthError as exc:
+        code = exc.code
+    check("a CA certifies no other kind", code == "UNSUPPORTED_ALGORITHM", code)
+    certificate = FX["mldsa87"]["pqcert"]["good"]["certificate"]
+    check("the JavaScript ML-DSA-87 key is refused too",
+          sign_error(certificate=certificate, secret_key=b64(bytes(4896))) == "INVALID_SECRET_KEY")
+
+
+# ─── A CA that was replaced ───────────────────────────────────────────────────
+
+def signed_by_javascript(r: dict, name: str) -> dict:
+    """The devices of the rotation fixtures have expanded keys (JavaScript): their answers are made here, ahead."""
+    answered = r["answers"][name]
+    return dict(
+        certificate=r[name]["certificate"], root_certificate=r["acceptedRoots"],
+        challenge=answered["challenge"], audience=answered["audience"], signature=answered["signature"],
+        crl=[r["newList"], r["oldList"]], max_crl_age_seconds=LONG,
+    )
+
+
+def run_rotation(fmt: str, port: int) -> None:
+    r = FX["rotation"][fmt]
+    print(f"\na replaced CA, {fmt}")
+    pq = client_for(port)
+
+    def present(name: str, **overrides) -> dict:
+        return {**signed_by_javascript(r, name), **overrides}
+
+    def refused(name: str, options: dict, code: str, target: PQAuth = pq) -> None:
+        result = target.ca.authenticate(**options)
+        check(name, result.valid is False and result.code == code, result)
+
+    old = pq.ca.authenticate(**present("oldDevice"))
+    check("with both roots, a device of the retired CA is recognized", old.valid and old.subject == "door-1", old)
+    check("and one of the new CA", pq.ca.authenticate(**present("newDevice")).valid)
+    refused("a certificate revoked after its CA was retired", present("oldRevoked"), "CERT_REVOKED")
+    refused("with only the new root, the old device is not", present("oldDevice", root_certificate=r["newRoot"]), "INVALID_CERT")
+    refused("with several roots, a certificate of none of them",
+            present("oldDevice", certificate=FX[fmt]["good"]["certificate"]), "INVALID_CERT")
+    refused("the list of the other CA does not serve", present("oldDevice", crl=r["newList"]), "INVALID_CRL")
+    refused("an empty list of roots", present("oldDevice", root_certificate=[]), "INVALID_ARGUMENT")
+    refused("an empty list of lists", present("oldDevice", crl=[]), "INVALID_CRL")
+
+    lists = {r["newKeyId"]: r["newList"], r["oldKeyId"]: r["oldList"]}
+
+    def by_key(path: str):
+        key_id = path.partition("keyId=")[2]
+        if key_id in lists:
+            return 200, {"success": True, "crl": lists[key_id]}
+        return 404, {"success": False, "error": "No CA of this project matches"}
+
+    STUB.update(route=by_key, requests=0, asked=[])
+    pq = client_for(port)
+
+    def online(name: str):
+        return pq.ca.authenticate(**present(name, crl=None))
+
+    check("online, the SDK asks for the list of the CA that issued the certificate",
+          online("oldDevice").valid and STUB["asked"][-1] == f"/ca/crl?keyId={r['oldKeyId']}", STUB["asked"])
+    check("and for the other one, for a device of the new CA",
+          online("newDevice").valid and STUB["asked"][-1] == f"/ca/crl?keyId={r['newKeyId']}", STUB["asked"])
+    online("oldDevice")
+    online("newDevice")
+    check("each list is kept on its own", STUB["requests"] == 2, STUB["requests"])
+    check("get_crl(key_id=...) asks for that one", pq.ca.get_crl(key_id=r["oldKeyId"]).caId == r["oldList"]["caId"])
+    with contextlib.suppress(PQAuthError):
+        pq.ca.get_crl(ca_id="ca_abc")
+    check("get_crl(ca_id=...) too", STUB["asked"][-1] == "/ca/crl?caId=ca_abc", STUB["asked"][-1])
+
+    gone = (410, {"success": False, "error": "This CA was declared compromised", "code": "ca_compromised"})
+    compromised_old = lambda path: gone if r["oldKeyId"] in path else (200, {"success": True, "crl": r["newList"]})  # noqa: E731
+    # The list is already kept: the renewal brings the news, and the kept list must not be used any more.
+    STUB["route"] = compromised_old
+    with later(301):
+        refused("a CA declared compromised: its devices are refused at the next renewal",
+                present("oldDevice", crl=None), "CA_COMPROMISED", pq)
+        STUB.update(route=lambda path: (500, {"success": False, "error": "boom"}), requests=0)
+        refused("and stay refused, with no further request", present("oldDevice", crl=None), "CA_COMPROMISED", pq)
+        check("(none was made)", STUB["requests"] == 0, STUB["requests"])
+    STUB["route"] = compromised_old
+    refused("a verifier that starts afterwards is told the same", present("oldDevice", crl=None),
+            "CA_COMPROMISED", client_for(port))
+    check("the other CA is not affected", client_for(port).ca.authenticate(**present("newDevice", crl=None)).valid)
+
+    async def run_async() -> None:
+        apq = AsyncPQAuth(api_key="pqa_" + "0" * 64, base_url=f"http://127.0.0.1:{port}")
+        STUB.update(route=by_key, requests=0, asked=[])
+        old = await apq.ca.authenticate(**present("oldDevice", crl=None))
+        new = await apq.ca.authenticate(**present("newDevice", crl=None))
+        check("AsyncPQAuth: a list for each CA", old.valid and new.valid and STUB["requests"] == 2, (old, new, STUB["asked"]))
+        STUB["route"] = compromised_old
+        with later(301):
+            result = await apq.ca.authenticate(**present("oldDevice", crl=None))
+        check("AsyncPQAuth: a compromised CA is refused", result.code == "CA_COMPROMISED", result)
+
+    asyncio.run(run_async())
+    STUB["route"] = None
+
+
+def run_root(port: int) -> None:
+    r = FX["rotation"]["x509"]
+    print("\nget_root() after a replacement")
+    entry = {"caId": "ca_1", "subject": "Rotation root", "format": "x509", "algorithm": "ML-DSA-65",
+             "status": "active", "expiresAt": 2, "keyId": r["newKeyId"]}
+    serve({"success": True, "caId": "ca_1", "subject": "Rotation root", "format": "x509", "algorithm": "ML-DSA-65",
+           "expiresAt": 2, "rootCertificate": r["newRoot"], "acceptedRoots": r["acceptedRoots"], "cas": [entry]})
+    root = client_for(port).ca.get_root()
+    check("get_root(): the roots to accept and every CA",
+          root.acceptedRoots == r["acceptedRoots"] and root.cas[0].keyId == r["newKeyId"]
+          and root.cas[0].status == "active" and root.algorithm == "ML-DSA-65", root)
+    serve({"success": True, "caId": None, "subject": None, "format": None, "algorithm": None, "expiresAt": None,
+           "rootCertificate": None, "acceptedRoots": [], "cas": []})
+    none = client_for(port).ca.get_root()
+    check("and with no active CA, the fields are None", none.rootCertificate is None and none.caId is None, none)
+
+    print("\nroots of both formats")
+    mixed = [FX["rotation"]["pqcert"]["newRoot"], FX["rotation"]["x509"]["newRoot"]]
+    for fmt in ("pqcert", "x509"):
+        data = FX["rotation"][fmt]
+        who = client_for(port).ca.authenticate(
+            **{**signed_by_javascript(data, "newDevice"), "root_certificate": mixed, "crl": data["newList"]})
+        check(f"a {fmt} certificate finds its root among them", who.valid, who)
+
+
 def main() -> int:
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -386,6 +566,11 @@ def main() -> int:
         for fmt in ("pqcert", "x509"):
             run_format(fmt, server.server_port)
         run_cache(server.server_port)
+        for fmt in ("pqcert", "x509"):
+            run_mldsa87(fmt, server.server_port)
+            run_rotation(fmt, server.server_port)
+        run_keys()
+        run_root(server.server_port)
     finally:
         server.shutdown()
     print(f"\n{len(PASSED)} passed, {len(FAILED)} failed")

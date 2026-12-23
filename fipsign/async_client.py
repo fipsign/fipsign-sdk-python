@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import re
 from typing import Any, AsyncIterator, Dict, List, Optional, Sequence, Union
+from urllib.parse import urlencode
 
 try:
     import httpx
@@ -24,6 +25,7 @@ from .certificates import (
     _AsyncRevocationList,
     _Refused,
     _check_presented,
+    _key_id,
     _is_cert_revoked,
     _judge_revocation,
     _verify_cert,
@@ -87,6 +89,7 @@ from .types import (
     ZesSignResult,
     ZesVerifyResult,
     _parse_certificate,
+    _root_result,
     _parse_mandate,
     MandateStatus,
 )
@@ -153,7 +156,7 @@ class AsyncCA:
 
     def __init__(self, client: "AsyncPQAuth") -> None:
         self._client = client
-        self._revocation_list = _AsyncRevocationList()
+        self._revocation_lists: Dict[str, _AsyncRevocationList] = {}   # one per CA, by its keyId
 
     async def issue(
         self,
@@ -161,6 +164,9 @@ class AsyncCA:
         public_key: str,
         expires_in_seconds: int,
         meta: Optional[Dict[str, Any]] = None,
+        *,
+        organization: Optional[str] = None,
+        organizational_unit: Optional[str] = None,
     ) -> CaIssueResult:
         """
         Issue a certificate signed by this project's CA.
@@ -173,10 +179,10 @@ class AsyncCA:
         subject : str
             Entity identifier. Max 256 characters.
         public_key : str
-            Base64-encoded ML-DSA-65 public key (1952 bytes decoded).
+            Base64-encoded public key of the kind of the CA: ML-DSA-65 (1952 bytes decoded) or ML-DSA-87 (2592).
             Generate with ``fipsign.ca.generate_key_pair()`` or the JS SDK.
         expires_in_seconds : int
-            Certificate lifetime. Min 60, max 157_680_000 (5 years).
+            Certificate lifetime. Min 60, max 315_360_000 (10 years).
         meta : dict, optional
             Up to 10 key-value pairs (pqcert only; returns 400 for x509 CAs).
 
@@ -199,6 +205,10 @@ class AsyncCA:
         }
         if meta is not None:
             body["meta"] = meta
+        if organization is not None:
+            body["organization"] = organization
+        if organizational_unit is not None:
+            body["organizationalUnit"] = organizational_unit
 
         data = await self._client._request("POST", "/ca/issue", json=body)
         m    = data["meta"]
@@ -227,9 +237,7 @@ class AsyncCA:
         self, cert_id: str, reason: Optional[str] = None
     ) -> CaRevokeCertResult:
         """
-        Revoke a certificate immediately.
-
-        Token cost: see https://fipsign.dev/guide#cost02
+        Revoke a certificate immediately. Free — no token cost.
 
         Parameters
         ----------
@@ -304,13 +312,15 @@ class AsyncCA:
                 expired   = s["expired"],
                 revokedAt = s.get("revokedAt"),
                 expiresAt = s["expiresAt"],
+                caStatus  = s.get("caStatus"),
             ),
             meta = parsed_meta,
         )
 
-    async def get_crl(self) -> CaGetCrlResult:
+    async def get_crl(self, *, key_id: Optional[str] = None, ca_id: Optional[str] = None) -> CaGetCrlResult:
         """
-        Get the Certificate Revocation List. Free — no token cost.
+        Get the revocation list. Free — no token cost. Mirrors CA.get_crl(): without arguments, the list of the CA
+        that issues today; ``key_id`` or ``ca_id`` name one that was replaced.
 
         Returns
         -------
@@ -326,7 +336,8 @@ class AsyncCA:
         >>> for entry in crl.crl:
         ...     print(entry.certId, entry.revokedAt)
         """
-        data    = await self._client._request("GET", "/ca/crl")
+        query = urlencode({k: v for k, v in (("keyId", key_id), ("caId", ca_id)) if v is not None})
+        data = await self._client._request("GET", f"/ca/crl?{query}" if query else "/ca/crl")
         raw_crl = data.get("crl")
 
         if isinstance(raw_crl, dict):
@@ -369,20 +380,17 @@ class AsyncCA:
     async def get_root(self) -> CaRootResult:
         """Mirrors CA.get_root(). Free — no token cost."""
         data = await self._client._request("GET", "/ca/root")
-        return CaRootResult(
-            caId=data["caId"], subject=data["subject"], format=data["format"], expiresAt=data["expiresAt"],
-            rootCertificate=_parse_certificate(data["rootCertificate"]),
-        )
+        return _root_result(data)
 
     async def authenticate(
         self,
         *,
         certificate: Union[PQCert, Dict[str, Any], str],
-        root_certificate: Union[PQCert, Dict[str, Any], str],
+        root_certificate: Union[PQCert, Dict[str, Any], str, Sequence[Union[PQCert, Dict[str, Any], str]]],
         challenge: str,
         audience: str,
         signature: str,
-        crl: Optional[Union[CaGetCrlResult, Dict[str, Any]]] = None,
+        crl: Optional[Union[CaGetCrlResult, Dict[str, Any], Sequence[Union[CaGetCrlResult, Dict[str, Any]]]]] = None,
         max_crl_age_seconds: int = DEFAULT_MAX_CRL_AGE_SECONDS,
     ) -> CaAuthResult:
         """
@@ -397,17 +405,23 @@ class AsyncCA:
         ...     raise PermissionError(who.code)
         """
         try:
-            holder = _check_presented(certificate, root_certificate, challenge, audience, signature)
+            holder, root = _check_presented(certificate, root_certificate, challenge, audience, signature)
         except _Refused as exc:
             return CaAuthResult(valid=False, code=exc.code, error=exc.message)
         except Exception as exc:  # noqa: BLE001 - authenticate() never raises
             return CaAuthResult(valid=False, code="INVALID_CERT", error=str(exc))
+        # Last, so that nobody without a valid certificate and its key causes a request to FIPSign. The list is the
+        # one of the CA that issued the certificate.
         if crl is None:
             try:
-                crl = await self._revocation_list.get(self.get_crl, max_crl_age_seconds)
+                key_id = _key_id(root)
+                kept = self._revocation_lists.setdefault(key_id, _AsyncRevocationList())
+                crl = await kept.get(lambda: self.get_crl(key_id=key_id), max_crl_age_seconds)
             except Exception as exc:  # noqa: BLE001
+                if isinstance(exc, PQAuthError) and exc.server_code == "ca_compromised":
+                    return CaAuthResult(valid=False, code="CA_COMPROMISED", error=exc.message)
                 return CaAuthResult(valid=False, code="CRL_UNAVAILABLE", error=f"Revocation could not be checked: {exc}")
-        return _judge_revocation(holder, crl, root_certificate, max_crl_age_seconds)
+        return _judge_revocation(holder, crl, root, max_crl_age_seconds)
 
     def verify_cert(
         self,
@@ -451,7 +465,7 @@ class AsyncCA:
         root_pem: str,
     ) -> VerifyCertResult:
         """
-        Verify an X.509 ML-DSA-65 certificate offline using the root CA PEM.
+        Verify an X.509 ML-DSA certificate offline using the root CA PEM.
 
         Not async — cryptographic verification is purely in-memory.
         Mirrors CA.verify_x509_cert() exactly. For PQCert certificates use
@@ -474,8 +488,8 @@ class AsyncCA:
             .error — Error message when valid=False. One of:
                 'Certificate has expired'
                 'Invalid certificate signature — not signed by this root CA'
-                'Unsupported signature algorithm: <OID>. Expected ML-DSA-65 (2.16.840.1.101.3.4.3.18)'
-                'Unsupported root CA algorithm: <OID>. Expected ML-DSA-65 (2.16.840.1.101.3.4.3.18)'
+                'Unsupported signature algorithm: <OID>. Expected ML-DSA-65 or ML-DSA-87'
+                'Unsupported root CA algorithm: <OID>. Expected ML-DSA-65 or ML-DSA-87'
 
         Examples
         --------
@@ -1207,7 +1221,7 @@ class AsyncPQAuth:
 
     async def revoke(self, token: Union[PQToken, Dict[str, Any], str], reason: Optional[str] = None) -> RevokeResult:
         """
-        Revoke a token immediately. Token cost: see https://fipsign.dev/guide#cost02
+        Revoke a token immediately. Free — no token cost.
 
         Examples
         --------
