@@ -38,6 +38,9 @@ from typing import Any, Callable, Optional, Union
 
 from .client import PQAuth
 from .types import PQToken
+from .utils import is_zes_payload
+
+_ZES_REFUSED = "This is a zes token, not a login token. Check it with zes.verify()"
 
 
 def _bearer_token(credential: str) -> Union[PQToken, str]:
@@ -67,6 +70,11 @@ def flask_middleware(pq: PQAuth) -> Callable:
     ``Retry-After`` header when the wait is known, so the user is not logged out for
     something that is not their fault. To log the real cause, call ``pq.verify()``
     yourself and read ``error`` and ``failure``.
+
+    A zes token (``zes: true``, or a ``sub`` starting with 'zes:') is refused with 401: it is
+    a proof about data, handed to whoever has to check that data, and must not work as a login.
+    ``pq.verify()`` does accept it, so if you check logins with ``verify()`` yourself, refuse
+    those two marks there too.
 
     Parameters
     ----------
@@ -119,6 +127,9 @@ def flask_middleware(pq: PQAuth) -> Callable:
                     response.headers["Retry-After"] = str(result.retry_after)
                 return response
 
+            if is_zes_payload(result.payload):
+                return jsonify({"error": _ZES_REFUSED}), 401
+
             g.fipsign_user = result.payload
             return f(*args, **kwargs)
 
@@ -142,6 +153,11 @@ def fastapi_middleware(pq: PQAuth) -> Callable:
     plus a ``Retry-After`` header when the wait is known, so the user is not logged out for
     something that is not their fault. To log the real cause, call ``pq.verify()`` yourself
     and read ``error`` and ``failure``.
+
+    A zes token (``zes: true``, or a ``sub`` starting with 'zes:') is refused with 401: it is
+    a proof about data, handed to whoever has to check that data, and must not work as a login.
+    ``pq.verify()`` does accept it, so if you check logins with ``verify()`` yourself, refuse
+    those two marks there too.
 
     Parameters
     ----------
@@ -192,6 +208,9 @@ def fastapi_middleware(pq: PQAuth) -> Callable:
                 detail="Authentication service temporarily unavailable",
                 headers={"Retry-After": str(result.retry_after)} if result.retry_after is not None else None,
             )
+
+        if is_zes_payload(result.payload):
+            raise HTTPException(status_code=401, detail=_ZES_REFUSED)
 
         return result.payload
 

@@ -52,6 +52,19 @@ def token(payload):
     return PQToken(payload=encode(payload), signature="AAAA", algorithm="ML-DSA-65", issuedAt=1)
 
 
+def jwt(payload):
+    part = base64.urlsafe_b64encode(json.dumps(payload).encode()).decode().rstrip("=")
+    return "eyJhbGciOiJNTC1EU0EtNjUifQ." + part + ".AAAA"
+
+
+def claims_of(sent):
+    """The claims of either form of token: the object of sign() or a JWT."""
+    if isinstance(sent, str):
+        part = sent.split(".")[1]
+        return json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4)))
+    return decode(sent["payload"])
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -69,7 +82,7 @@ class Handler(BaseHTTPRequestHandler):
                 "usage": {"freeRemaining": 1, "packRemaining": 0, "totalRemaining": 1, "month": "2026-12"},
             }
         else:
-            reply = {"success": True, "valid": True, "payload": decode(body["token"]["payload"])}
+            reply = {"success": True, "valid": True, "payload": claims_of(body["token"])}
         data = json.dumps(reply).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -174,9 +187,91 @@ def test_zes_async():
         server.shutdown()
 
 
+def check_middleware(name, log_in, zes):
+    """``log_in(bearer)`` returns (status, body) of a route protected by the middleware."""
+    def bearer(t):
+        return t if isinstance(t, str) else encode(t.to_dict())
+
+    refused = {
+        "from zes.sign()": zes.sign(RECORD).token,
+        "unsalted": zes.sign(RECORD, salted=False).token,
+        "signed by hand, without zes": token({"sub": "zes:abc"}),
+        "with zes: true and another sub": token({"sub": "user_123", "zes": True}),
+        "as a JWT": jwt({"sub": "zes:abc", "zes": True}),
+    }
+    for case, t in refused.items():
+        status, body = log_in(bearer(t))
+        assert status == 401, "%s, %s: %s %s" % (name, case, status, body)
+        assert "This is a zes token, not a login token. Check it with zes.verify()" in body.values(), (name, case, body)
+
+    for payload in ({"sub": "user_123"}, {"sub": "amazes:7"}, {"sub": "user_123", "zes": False}, {"role": "admin"}, {"sub": 7}):
+        for t in (token(payload), jwt(payload)):
+            status, body = log_in(bearer(t))
+            assert (status, body) == (200, payload), (name, payload, status, body)
+
+
+def test_middleware_flask():
+    try:
+        from flask import Flask, g, jsonify
+    except ImportError:
+        print("      (flask not installed: its middleware was not run)")
+        return
+    from fipsign import flask_middleware
+
+    server, url = serve()
+    try:
+        pq = PQAuth(KEY, base_url=url)
+        app = Flask(__name__)
+
+        @app.route("/")
+        @flask_middleware(pq)
+        def index():
+            return jsonify(g.fipsign_user)
+
+        client = app.test_client()
+
+        def log_in(credential):
+            response = client.get("/", headers={"Authorization": "Bearer " + credential})
+            return response.status_code, response.get_json()
+
+        check_middleware("flask", log_in, pq.zes)
+    finally:
+        server.shutdown()
+
+
+def test_middleware_fastapi():
+    try:
+        from fastapi import Depends, FastAPI
+        from fastapi.testclient import TestClient
+    except ImportError:
+        print("      (fastapi not installed: its middleware was not run)")
+        return
+    from fipsign import fastapi_middleware
+
+    server, url = serve()
+    try:
+        pq = PQAuth(KEY, base_url=url)
+        app = FastAPI()
+        require_auth = fastapi_middleware(pq)
+
+        @app.get("/")
+        def index(user=Depends(require_auth)):
+            return user
+
+        client = TestClient(app)
+
+        def log_in(credential):
+            response = client.get("/", headers={"Authorization": "Bearer " + credential})
+            return response.status_code, response.json()
+
+        check_middleware("fastapi", log_in, pq.zes)
+    finally:
+        server.shutdown()
+
+
 if __name__ == "__main__":
     failed = 0
-    for test in (test_zes_sync, test_zes_async):
+    for test in (test_zes_sync, test_zes_async, test_middleware_flask, test_middleware_fastapi):
         try:
             test()
             print("PASS  " + test.__name__)
