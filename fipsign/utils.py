@@ -175,6 +175,16 @@ def zes_hash(data: Any, salt: Optional[str] = None) -> str:
     return hmac.new(bytes.fromhex(salt), message, hashlib.sha256).hexdigest()
 
 
+def is_zes_payload(payload: Dict[str, Any]) -> bool:
+    """
+    Whether a token is a zes token, a proof about a piece of data. For the server it is a normal token, so what
+    tells it apart is what zes.sign() puts in it: ``zes: true``, and ``sub`` = 'zes:<hash>' (the only mark when
+    signing by hand).
+    """
+    sub = payload.get("sub")
+    return payload.get("zes") is True or (isinstance(sub, str) and sub.startswith("zes:"))
+
+
 def zes_match(payload: Dict[str, Any], data: Any, salt: Optional[str]) -> Tuple[bool, Optional[str]]:
     """
     Whether ``data`` is what the verified zes token ``payload`` was signed over, and the error when that
