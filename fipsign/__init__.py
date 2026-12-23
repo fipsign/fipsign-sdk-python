@@ -31,6 +31,7 @@ from .client import PQAuth
 from .errors import PQAuthError
 from .middleware import flask_middleware, fastapi_middleware
 from .ca import generate_key_pair
+from .certificates import create_challenge, sign_challenge
 from .agent import generate_agent_key_pair, sign_agent_call
 from .webhooks import verify_webhook, token_hash
 from .mandate_audit import (
@@ -67,6 +68,7 @@ from .types import (
     CaRevokeCertResult,
     CaGetCertResult, CaGetCertMeta, CaCertStatus,
     CaGetCrlResult, CrlEntry,
+    CaRootResult, CaAuthResult,
     VerifyCertResult, VerifyCrlResult,
     # Mandate
     Mandate, MandateStatus,
@@ -99,6 +101,8 @@ __all__ = [
     "flask_middleware",
     "fastapi_middleware",
     "generate_key_pair",
+    "create_challenge",
+    "sign_challenge",
     "generate_agent_key_pair",
     "sign_agent_call",
     # Token
@@ -128,6 +132,7 @@ __all__ = [
     "CaRevokeCertResult",
     "CaGetCertResult", "CaGetCertMeta", "CaCertStatus",
     "CaGetCrlResult", "CrlEntry",
+    "CaRootResult", "CaAuthResult",
     "VerifyCertResult", "VerifyCrlResult",
     # Mandate
     "Mandate", "MandateStatus",
@@ -164,4 +169,4 @@ try:
     from importlib.metadata import version as _version
     __version__ = _version("fipsign-sdk")
 except Exception:
-    __version__ = "0.24.0"  # fallback si el paquete no está instalado
+    __version__ = "0.25.0"  # fallback si el paquete no está instalado

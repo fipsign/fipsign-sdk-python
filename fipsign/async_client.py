@@ -19,7 +19,17 @@ except ImportError:
         "AsyncPQAuth requires httpx. Install it with: pip install fipsign-sdk[async]"
     )
 
-from .ca import _verify_crl
+from .certificates import (
+    DEFAULT_MAX_CRL_AGE_SECONDS,
+    _AsyncRevocationList,
+    _Refused,
+    _check_presented,
+    _is_cert_revoked,
+    _judge_revocation,
+    _verify_cert,
+    _verify_crl,
+    _verify_x509_cert,
+)
 from .errors import PQAuthError
 from .utils import (
     api_error, canonicalize_for_signing, parse_retry_after, verify_failure_result, zes_hash,
@@ -28,6 +38,8 @@ from .utils import (
 )
 from .types import (
     JwtSignResult,
+    CaAuthResult,
+    CaRootResult,
     CaGetCertMeta,
     CaGetCertResult,
     CaGetCrlResult,
@@ -111,8 +123,6 @@ DEFAULT_TIMEOUT  = 10
 # Mirrors the validation in the JS SDK: /^pqa_[0-9a-f]{64}$/
 _API_KEY_RE = re.compile(r"^pqa_[0-9a-f]{64}$")
 
-# OID for ML-DSA-65 per RFC 9881
-_OID_ML_DSA_65 = "2.16.840.1.101.3.4.3.18"
 
 
 # ─── AsyncCA ──────────────────────────────────────────────────────────────────
@@ -143,6 +153,7 @@ class AsyncCA:
 
     def __init__(self, client: "AsyncPQAuth") -> None:
         self._client = client
+        self._revocation_list = _AsyncRevocationList()
 
     async def issue(
         self,
@@ -324,6 +335,7 @@ class AsyncCA:
                     certId    = e["certId"],
                     revokedAt = e["revokedAt"],
                     reason    = e.get("reason"),
+                    serial    = e.get("serial"),
                 )
                 for e in raw_crl.get("revokedCerts", [])
             ]
@@ -341,6 +353,7 @@ class AsyncCA:
                     certId    = e["certId"],
                     revokedAt = e["revokedAt"],
                     reason    = e.get("reason"),
+                    serial    = e.get("serial"),
                 )
                 for e in (raw_crl or [])
             ]
@@ -352,6 +365,49 @@ class AsyncCA:
                 format      = "pqcert",
                 raw         = None,
             )
+
+    async def get_root(self) -> CaRootResult:
+        """Mirrors CA.get_root(). Free — no token cost."""
+        data = await self._client._request("GET", "/ca/root")
+        return CaRootResult(
+            caId=data["caId"], subject=data["subject"], format=data["format"], expiresAt=data["expiresAt"],
+            rootCertificate=_parse_certificate(data["rootCertificate"]),
+        )
+
+    async def authenticate(
+        self,
+        *,
+        certificate: Union[PQCert, Dict[str, Any], str],
+        root_certificate: Union[PQCert, Dict[str, Any], str],
+        challenge: str,
+        audience: str,
+        signature: str,
+        crl: Optional[Union[CaGetCrlResult, Dict[str, Any]]] = None,
+        max_crl_age_seconds: int = DEFAULT_MAX_CRL_AGE_SECONDS,
+    ) -> CaAuthResult:
+        """
+        Is whoever presented this certificate really its holder, and is the certificate still good?
+        Mirrors CA.authenticate() exactly: see its documentation. Never raises.
+
+        Examples
+        --------
+        >>> who = await pq.ca.authenticate(certificate=cert, signature=signature, challenge=challenge,
+        ...                                audience="doors.example.com", root_certificate=root)
+        >>> if not who.valid:
+        ...     raise PermissionError(who.code)
+        """
+        try:
+            holder = _check_presented(certificate, root_certificate, challenge, audience, signature)
+        except _Refused as exc:
+            return CaAuthResult(valid=False, code=exc.code, error=exc.message)
+        except Exception as exc:  # noqa: BLE001 - authenticate() never raises
+            return CaAuthResult(valid=False, code="INVALID_CERT", error=str(exc))
+        if crl is None:
+            try:
+                crl = await self._revocation_list.get(self.get_crl, max_crl_age_seconds)
+            except Exception as exc:  # noqa: BLE001
+                return CaAuthResult(valid=False, code="CRL_UNAVAILABLE", error=f"Revocation could not be checked: {exc}")
+        return _judge_revocation(holder, crl, root_certificate, max_crl_age_seconds)
 
     def verify_cert(
         self,
@@ -387,43 +443,7 @@ class AsyncCA:
         >>> if not result.valid:
         ...     raise PermissionError(result.error)
         """
-        import time as _time
-        import base64
-
-        try:
-            if cert.type != "CA_CERT":
-                return VerifyCertResult(valid=False, error="Expected a CA_CERT certificate")
-            if root_cert.type != "CA_ROOT":
-                return VerifyCertResult(valid=False, error="Expected a CA_ROOT certificate")
-            if cert.caId != root_cert.id:
-                return VerifyCertResult(
-                    valid=False,
-                    error="Certificate was not issued by this CA (caId mismatch)",
-                )
-
-            now = int(_time.time())
-            if cert.expiresAt is not None and cert.expiresAt < now:
-                return VerifyCertResult(valid=False, error="Certificate has expired")
-
-            cert_dict = cert.to_dict()
-            cert_dict.pop("signature", None)
-            canonical = canonicalize_for_signing(cert_dict)
-            msg_bytes = canonical.encode("utf-8")
-
-            from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PublicKey
-            from cryptography.exceptions import InvalidSignature
-
-            pub_key_bytes = base64.b64decode(root_cert.publicKey)
-            sig_bytes     = base64.b64decode(cert.signature)
-            public_key    = MLDSA65PublicKey.from_public_bytes(pub_key_bytes)
-            public_key.verify(sig_bytes, msg_bytes)
-
-            return VerifyCertResult(valid=True, cert=cert)
-
-        except InvalidSignature:
-            return VerifyCertResult(valid=False, error="Invalid certificate signature")
-        except Exception as exc:
-            return VerifyCertResult(valid=False, error=str(exc))
+        return _verify_cert(cert, root_cert)
 
     def verify_x509_cert(
         self,
@@ -463,61 +483,7 @@ class AsyncCA:
         >>> if not result.valid:
         ...     raise PermissionError(result.error)
         """
-        try:
-            from cryptography import x509
-            from cryptography.exceptions import InvalidSignature
-        except ImportError:
-            return VerifyCertResult(
-                valid=False,
-                error="verify_x509_cert() requires cryptography >= 48.0.0. "
-                      "Install with: pip install 'cryptography>=48.0.0'",
-            )
-
-        try:
-            import datetime
-
-            leaf_cert = x509.load_pem_x509_certificate(cert_pem.encode())
-            root_cert = x509.load_pem_x509_certificate(root_pem.encode())
-
-            now = datetime.datetime.now(datetime.timezone.utc)
-            if leaf_cert.not_valid_after_utc < now:
-                return VerifyCertResult(valid=False, error="Certificate has expired")
-
-            leaf_oid = leaf_cert.signature_algorithm_oid.dotted_string
-            if leaf_oid != _OID_ML_DSA_65:
-                return VerifyCertResult(
-                    valid=False,
-                    error=(
-                        f"Unsupported signature algorithm: {leaf_oid}. "
-                        f"Expected ML-DSA-65 ({_OID_ML_DSA_65})"
-                    ),
-                )
-
-            root_oid = root_cert.signature_algorithm_oid.dotted_string
-            if root_oid != _OID_ML_DSA_65:
-                return VerifyCertResult(
-                    valid=False,
-                    error=(
-                        f"Unsupported root CA algorithm: {root_oid}. "
-                        f"Expected ML-DSA-65 ({_OID_ML_DSA_65})"
-                    ),
-                )
-
-            # MLDSA65PublicKey.verify(signature, data) — no algorithm parameter
-            root_cert.public_key().verify(
-                leaf_cert.signature,
-                leaf_cert.tbs_certificate_bytes,
-            )
-
-            return VerifyCertResult(valid=True, cert=cert_pem)
-
-        except InvalidSignature:
-            return VerifyCertResult(
-                valid=False,
-                error="Invalid certificate signature — not signed by this root CA",
-            )
-        except Exception as exc:
-            return VerifyCertResult(valid=False, error=str(exc))
+        return _verify_x509_cert(cert_pem, root_pem)
 
     def verify_crl(
         self,
@@ -550,7 +516,7 @@ class AsyncCA:
         Parameters
         ----------
         cert : PQCert | str
-            PQCert object (uses .id) or certId string (for x509).
+            PQCert object (uses .id), X.509 PEM string, or certId string.
         crl : list[CrlEntry]
             The CRL entries from get_crl().crl.
 
@@ -565,8 +531,8 @@ class AsyncCA:
         >>> if pq.ca.is_cert_revoked(result.meta.certId, crl.crl):
         ...     raise PermissionError("Revoked")
         """
-        cert_id = cert if isinstance(cert, str) else cert.id
-        return any(entry.certId == cert_id for entry in crl)
+        return _is_cert_revoked(cert, crl)
+
 
 
 # ─── AsyncZes ─────────────────────────────────────────────────────────────────
