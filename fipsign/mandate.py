@@ -6,12 +6,13 @@ Bounded, revocable authorization for AI agents, IoT devices, and automated
 services. A mandate has two layers:
 
   Immutable layer — covered by the ML-DSA signature: agent_id, issued_by,
-                     scope (original), budget_total, expires_at. Cannot be
-                     altered — any change invalidates the signature.
+                     scope (original), budget_total, unit, decimals, limits,
+                     expires_at. Cannot be altered — any change invalidates
+                     the signature.
   Mutable layer   — stored server-side, not covered by the signature:
-                     scope (current), budget_consumed, status. Can be
-                     updated at any time via narrow()/suspend()/resume()/
-                     revoke() without invalidating the token.
+                     scope (current), the budget and limits in force, what was
+                     consumed, status. Can be updated at any time via narrow()/
+                     suspend()/resume()/revoke() without invalidating the token.
 
 By default a mandate is a bearer credential: whoever holds the token and an API
 key of your project can use it. Pass ``agent_public_key`` to emit() and every
@@ -47,14 +48,23 @@ return a ``receipt``, events()/query_events()/export() read the log, and verify_
 
 from __future__ import annotations
 
+import json
 from typing import TYPE_CHECKING, Any, Dict, Iterator, List, Optional, Sequence, Tuple, Union
 from urllib.parse import quote, urlencode
 
 from .errors import PQAuthError
-from .mandate_audit import _as_list, _is_event_shape, _is_int, _run_export_check, _run_receipt_check
+from .mandate_audit import (
+    _as_list,
+    _is_event_shape,
+    _is_int,
+    _run_export_check,
+    _run_receipt_check,
+    _run_revocation_check,
+)
 from .utils import parse_retry_after
 from .types import (
     Mandate as MandateState,
+    MandateAmount,
     MandateEmitMandate,
     MandateEmitResult,
     MandateEmitUsage,
@@ -66,6 +76,7 @@ from .types import (
     MandateExportPage,
     MandateGetResult,
     MandateListResult,
+    MandateLimits,
     MandateLogHead,
     MandatePatchResult,
     MandateProjectEvent,
@@ -73,8 +84,12 @@ from .types import (
     MandatePublicKeysResult,
     MandateReceipt,
     MandateReceiptCheck,
+    MandateRevocationCheck,
+    MandateRevocationReceipt,
+    MandateRevokeAllResult,
     MandateVerifyFailure,
     MandateVerifyResult,
+    MandateVoidResult,
     PQToken,
     _parse_mandate,
 )
@@ -101,8 +116,14 @@ def _mandate_path(mandate_id: str) -> str:
     return "/mandate/" + quote(mandate_id, safe="")
 
 
-def _list_path(limit: Optional[int], cursor: Optional[str]) -> str:
+def _list_path(
+    limit: Optional[int], cursor: Optional[str], agent_id: Optional[str] = None, issued_by: Optional[str] = None
+) -> str:
     params: List[Tuple[str, str]] = []
+    if agent_id is not None:
+        params.append(("agentId", agent_id))
+    if issued_by is not None:
+        params.append(("issuedBy", issued_by))
     if limit is not None:
         params.append(("limit", str(limit)))
     if cursor is not None:
@@ -129,18 +150,27 @@ def _emit_body(
     agent_id: str,
     issued_by: str,
     scope: List[str],
-    budget_total: int,
+    budget_total: Optional[MandateAmount],
     expires_in_seconds: int,
     agent_public_key: Optional[str],
     correlation_id: Optional[str] = None,
+    unit: Optional[str] = None,
+    decimals: Optional[int] = None,
+    limits: Optional[MandateLimits] = None,
 ) -> Dict[str, Any]:
     body: Dict[str, Any] = {
         "agentId": agent_id,
         "issuedBy": issued_by,
         "scope": scope,
-        "budgetTotal": budget_total,
+        "budgetTotal": budget_total,  # None is sent as null: no limit
         "expiresInSeconds": expires_in_seconds,
     }
+    if unit is not None:
+        body["unit"] = unit
+    if decimals is not None:
+        body["decimals"] = decimals
+    if limits is not None:
+        body["limits"] = limits
     if agent_public_key is not None:
         body["agentPublicKey"] = agent_public_key
     if correlation_id is not None:
@@ -168,6 +198,9 @@ def _parse_emit_result(data: Dict[str, Any]) -> MandateEmitResult:
                 issuedAt=t["issuedAt"],
             ),
             requiresAgentSignature=bool(m.get("requiresAgentSignature", False)),
+            unit=m.get("unit"),
+            decimals=m.get("decimals"),
+            limits=m.get("limits"),
         ),
         usage=MandateEmitUsage(
             freeRemaining=u["freeRemaining"],
@@ -191,20 +224,26 @@ def _token_dict(value: Any) -> Optional[Dict[str, Any]]:
 def _verify_body(
     token: PQToken,
     action: str,
-    cost: int,
+    cost: MandateAmount,
     agent_signature: Optional[PQToken],
     receipt: bool = False,
     correlation_id: Optional[str] = None,
+    resource: Optional[str] = None,
+    idempotency_key: Optional[str] = None,
 ) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
     """
-    The body of POST /mandate/verify, or (None, reason) when ``token`` or
-    ``agent_signature`` is not something the API could accept — verify() never
-    raises, so the caller turns that reason into a denied result.
+    The body of POST /mandate/verify, or (None, reason) when ``token``,
+    ``agent_signature`` or a value is not something that could be sent — verify()
+    never raises, so the caller turns that reason into a denied result.
     """
     token_d = _token_dict(token)
     if token_d is None:
         return None, '"token" must be the PQToken returned by mandate.emit()'
     body: Dict[str, Any] = {"token": token_d, "action": action, "cost": cost}
+    if resource is not None:
+        body["resource"] = resource
+    if idempotency_key is not None:
+        body["idempotencyKey"] = idempotency_key
     if agent_signature is not None:
         sig_d = _token_dict(agent_signature)
         if sig_d is None:
@@ -214,6 +253,12 @@ def _verify_body(
         body["receipt"] = True
     if correlation_id is not None:
         body["correlationId"] = correlation_id
+    # A value that cannot be written as JSON (a Decimal, a NaN) means no call is made, which is a refusal and never an
+    # unknown outcome: without this check the HTTP client would fail and it would read as a network error.
+    try:
+        json.dumps(body, allow_nan=False)
+    except (TypeError, ValueError):
+        return None, 'the call cannot be written as JSON: an amount is an int, or a decimal string such as "12.5"'
     return body, None
 
 
@@ -233,7 +278,7 @@ def _failure_of(
         if body.get("code") == "token_quota_exhausted":
             return "quota_exhausted", None
         return "rate_limited", retry_after
-    if status_code == 400:
+    if status_code == 400 or (400 <= status_code < 500 and body.get("code") == "idempotency_key_reused"):
         return "rejected", None
     if 400 <= status_code < 500:
         return "unavailable", None
@@ -256,6 +301,16 @@ def _parse_verify_response(
             usage=_parse_usage(data.get("usage")),
             failure="rejected" if data["result"] == "denied" else None,
             receipt=_parse_receipt(data.get("receipt")),
+            authorizationSeq=data.get("authorizationSeq"),
+            replayed=data.get("replayed") is True,
+            actionBudgetRemaining=data.get("actionBudgetRemaining"),
+            actionCallsRemaining=data.get("actionCallsRemaining"),
+            requiredCost=data.get("requiredCost"),
+            maxPerCall=data.get("maxPerCall"),
+            actionConsumedUnits=data.get("actionConsumedUnits"),
+            actionMaxTotalUnits=data.get("actionMaxTotalUnits"),
+            actionCalls=data.get("actionCalls"),
+            actionMaxCalls=data.get("actionMaxCalls"),
         )
 
     # Failures that never reach mandate-specific logic (invalid/missing
@@ -264,10 +319,12 @@ def _parse_verify_response(
     # "result" field at all. Normalize those into the same denied shape
     # instead of silently dropping the real error message.
     error = data.get("error") if isinstance(data, dict) else None
+    code = data.get("code") if isinstance(data, dict) else None
     failure, wait = _failure_of(status_code, data, retry_after)
     return MandateVerifyResult(
         result="denied",
         reason=error or f"Request failed with status {status_code}",
+        code=code if isinstance(code, str) else None,
         failure=failure,
         retry_after=wait,
     )
@@ -300,6 +357,80 @@ def _parse_patch_result(data: Dict[str, Any], with_message: bool = False) -> Man
         updatedAt=data.get("updatedAt"),
         message=data.get("message") if with_message else None,
         receipt=_parse_receipt(data.get("receipt")),
+        budgetTotal=data.get("budgetTotal"),
+        limits=data.get("limits"),
+    )
+
+
+def _narrow_body(
+    scope: Optional[List[str]],
+    budget_total: Optional[MandateAmount],
+    limits: Optional[MandateLimits],
+    correlation_id: Optional[str],
+) -> Dict[str, Any]:
+    """Only what was given: narrow() never sends a field the caller did not ask to lower."""
+    extra: Dict[str, Any] = {}
+    if scope is not None:
+        extra["scope"] = scope
+    if budget_total is not None:
+        extra["budgetTotal"] = budget_total
+    if limits is not None:
+        extra["limits"] = limits
+    return _change_body("narrow", correlation_id, **extra)
+
+
+def _void_body(
+    mandate_id: str, authorization_seq: Optional[int], idempotency_key: Optional[str], correlation_id: Optional[str]
+) -> Dict[str, Any]:
+    body: Dict[str, Any] = {"mandateId": mandate_id}
+    if authorization_seq is not None:
+        body["authorizationSeq"] = authorization_seq
+    if idempotency_key is not None:
+        body["idempotencyKey"] = idempotency_key
+    if correlation_id is not None:
+        body["correlationId"] = correlation_id
+    return body
+
+
+def _parse_void_result(data: Any) -> MandateVoidResult:
+    if not (isinstance(data, dict) and isinstance(data.get("mandateId"), str) and _is_int(data.get("authorizationSeq"))):
+        raise _malformed("void")
+    return MandateVoidResult(
+        mandateId=data["mandateId"],
+        authorizationSeq=data["authorizationSeq"],
+        action=data.get("action"),
+        cost=data.get("cost"),
+        budgetRemaining=data.get("budgetRemaining"),
+        actionBudgetRemaining=data.get("actionBudgetRemaining"),
+        actionCallsRemaining=data.get("actionCallsRemaining"),
+        alreadyVoided=data.get("alreadyVoided") is True,
+        receipt=_parse_receipt(data.get("receipt")),
+    )
+
+
+def _revoke_all_body(
+    agent_id: Optional[str], issued_by: Optional[str], reason: Optional[str], correlation_id: Optional[str]
+) -> Dict[str, Any]:
+    fields = (("agentId", agent_id), ("issuedBy", issued_by), ("reason", reason), ("correlationId", correlation_id))
+    return {name: value for name, value in fields if value is not None}
+
+
+def _parse_revoke_all_result(data: Any) -> MandateRevokeAllResult:
+    if not (isinstance(data, dict) and _is_int(data.get("revokedAt"))):
+        raise _malformed("revoke-all")
+    r = data.get("receipt")
+    receipt = None
+    if isinstance(r, dict) and all(isinstance(r.get(k), str) for k in ("signed", "signature", "algorithm", "keyFingerprint")):
+        receipt = MandateRevocationReceipt(
+            signed=r["signed"], signature=r["signature"], algorithm=r["algorithm"], keyFingerprint=r["keyFingerprint"],
+        )
+    return MandateRevokeAllResult(
+        message=data.get("message") or "",
+        revokedAt=data["revokedAt"],
+        agentId=data.get("agentId"),
+        issuedBy=data.get("issuedBy"),
+        note=data.get("note"),
+        receipt=receipt,
     )
 
 
@@ -334,10 +465,11 @@ def _query_events_path(
     to: Optional[int],
     limit: Optional[int],
     cursor: Optional[str],
+    resource: Optional[str] = None,
 ) -> str:
     return "/mandate/events" + _query_string([
         ("mandateId", mandate_id), ("type", type), ("action", action), ("keyId", key_id),
-        ("correlationId", correlation_id), ("traceId", trace_id), ("from", from_), ("to", to),
+        ("correlationId", correlation_id), ("resource", resource), ("traceId", trace_id), ("from", from_), ("to", to),
         ("limit", limit), ("cursor", cursor),
     ])
 
@@ -503,11 +635,14 @@ class MandateClient:
         agent_id: str,
         issued_by: str,
         scope: List[str],
-        budget_total: int,
+        budget_total: Optional[MandateAmount],
         expires_in_seconds: int,
         agent_public_key: Optional[str] = None,
         *,
         correlation_id: Optional[str] = None,
+        unit: Optional[str] = None,
+        decimals: Optional[int] = None,
+        limits: Optional[MandateLimits] = None,
     ) -> MandateEmitResult:
         """
         Issue a new mandate. Token cost: see https://fipsign.dev/guide#cost02
@@ -525,10 +660,11 @@ class MandateClient:
             max 64 chars. Duplicates are removed automatically. Covered
             by the signature as the original scope — immutable; narrow it
             later with narrow(), which is monotonic (cannot re-widen).
-        budget_total : int
-            Maximum budget units. Abstract — you define what a unit means
-            (dollars, API calls, credits...). ``0`` disables budget
-            checking entirely. Covered by the signature — immutable.
+        budget_total : int | str | None
+            The most the mandate may spend, in your own unit (dollars, e-mails,
+            records...). ``None`` means no limit; ``0`` is a budget of nothing.
+            With ``decimals`` it is a string (``"500"``). Covered by the
+            signature — narrow() can only lower it.
         expires_in_seconds : int
             Mandate lifetime. Min 60 (1 minute), max 2_592_000 (30 days).
         agent_public_key : str, optional
@@ -542,6 +678,14 @@ class MandateClient:
             Your own id for this call (a ticket, a request id): 1 to 128 characters, no control characters. It is
             written inside the audit event, so the receipt covers it, and you can find the event with it
             (query_events(correlation_id=...)).
+        unit : str, optional
+            The name of your unit ("USDC", "emails"), at most 32 characters. Information only.
+        decimals : int, optional
+            0 to 18. With it, amounts have up to that many decimal places (crypto, cents) and EVERY amount (budget, costs,
+            maximums) is a decimal string such as "12.5". Without it, amounts are ints.
+        limits : dict, optional
+            Rules per action of the scope (see MandateActionLimit): a fixed ``cost``, ``maxPerCall``, ``maxTotal``,
+            ``maxCalls``.
 
         Returns
         -------
@@ -569,6 +713,15 @@ class MandateClient:
         >>> mandate_id = result.mandate.id
         >>> token = result.mandate.token  # give this to the agent
 
+        A payments agent in USDC:
+
+        >>> result = pq.mandate.emit(
+        ...     agent_id="payer", issued_by="finance@acme.com", scope=["pay"], budget_total="500",
+        ...     expires_in_seconds=3600, unit="USDC", decimals=6,
+        ...     limits={"pay": {"maxPerCall": "100", "maxCalls": 20}},
+        ... )
+        >>> pq.mandate.verify(result.mandate.token, "pay", "12.5", resource="invoice-4821", idempotency_key="invoice-4821")
+
         With proof of possession:
 
         >>> kp = generate_agent_key_pair()           # where the agent lives
@@ -577,7 +730,8 @@ class MandateClient:
         True
         """
         body = _emit_body(
-            agent_id, issued_by, scope, budget_total, expires_in_seconds, agent_public_key, correlation_id
+            agent_id, issued_by, scope, budget_total, expires_in_seconds, agent_public_key, correlation_id,
+            unit, decimals, limits,
         )
         data = self._client._request("POST", "/mandate", json=body)
         return _parse_emit_result(data)
@@ -588,11 +742,13 @@ class MandateClient:
         self,
         token: PQToken,
         action: str,
-        cost: int,
+        cost: MandateAmount,
         *,
         agent_signature: Optional[PQToken] = None,
         receipt: bool = False,
         correlation_id: Optional[str] = None,
+        resource: Optional[str] = None,
+        idempotency_key: Optional[str] = None,
     ) -> MandateVerifyResult:
         """
         Check whether ``action`` is authorized right now — signature,
@@ -612,7 +768,10 @@ class MandateClient:
         text of ``reason``. A call that is not granted is always
         result="denied", so code that only checks ``result != "granted"``
         never acts on a call that may not have been granted. The SDK never
-        repeats a call by itself: FIPSign does not recognise a repeated request.
+        repeats a call by itself. To make repeating it safe, pass
+        ``idempotency_key``: the same call with the same key returns the same
+        authorization (``replayed``) and spends nothing. If the action
+        authorized did not happen, void() gives it back.
 
         There is no local/offline mode for mandate verification, unlike
         pq.verify(): budget and scope are live, mutable state that can
@@ -624,14 +783,15 @@ class MandateClient:
             The token from mandate.emit().
         action : str
             The action to check against the mandate's current scope.
-        cost : int
-            Budget units this action would consume if granted. Only
+        cost : int | str
+            Budget units this action would consume if granted: an int, or a
+            decimal string such as "12.5" for a mandate with decimals. Only
             billed (2 API tokens) when the result is "granted" — a
             denied check is always free.
         agent_signature : PQToken, optional
             Required when the mandate was emitted with an ``agent_public_key``
             (``Mandate.requiresAgentSignature`` is True): the agent's signature
-            from sign_agent_call(), made for this exact mandate, action and cost.
+            from sign_agent_call(), made for this exact mandate, action, cost and resource.
             It is single-use — a granted call uses it up — so sign again for
             every call. Without it such a mandate is denied with
             ``agent_signature_required``.
@@ -642,13 +802,23 @@ class MandateClient:
         correlation_id : str, optional
             Your own id for this call: written inside the audit event, so the receipt covers it, and usable as a filter
             (query_events(correlation_id=...)).
+        resource : str, optional
+            What this call acts on (an invoice, a file, a recipient), at most 256 characters: kept in the log, covered by the
+            receipt and searchable with query_events(resource=...).
+        idempotency_key : str, optional
+            Your own name for this operation, at most 128 characters. Sending it again with the same action, cost and resource
+            answers the same authorization without spending anything; with others it is refused
+            (``code="idempotency_key_reused"``).
 
         Returns
         -------
         MandateVerifyResult
             .result — "granted" | "denied"
             .reason — set when denied: "scope_not_authorized" |
-                      "budget_exhausted" | "mandate_suspended" |
+                      "budget_exhausted" | "cost_mismatch" |
+                      "cost_over_limit" | "action_calls_exhausted" |
+                      "action_budget_exhausted" | "authorization_voided" |
+                      "mandate_suspended" |
                       "mandate_revoked" | "mandate_expired" |
                       "invalid_signature" | "agent_signature_required" |
                       "agent_signature_invalid" | "agent_signature_mismatch" |
@@ -675,7 +845,9 @@ class MandateClient:
         >>> sig = sign_agent_call(token, "send_reply", 1, kp.secretKey, algorithm=kp.algorithm)
         >>> check = pq.mandate.verify(token, "send_reply", 1, agent_signature=sig)
         """
-        body, problem = _verify_body(token, action, cost, agent_signature, receipt, correlation_id)
+        body, problem = _verify_body(
+            token, action, cost, agent_signature, receipt, correlation_id, resource, idempotency_key
+        )
         if body is None:
             return MandateVerifyResult(result="denied", reason=problem, failure="rejected")
 
@@ -710,12 +882,19 @@ class MandateClient:
     # ── narrow() / suspend() / resume() / revoke() ──────────────────────────
 
     def narrow(
-        self, mandate_id: str, scope: List[str], *, correlation_id: Optional[str] = None
+        self,
+        mandate_id: str,
+        scope: Optional[List[str]] = None,
+        *,
+        correlation_id: Optional[str] = None,
+        budget_total: Optional[MandateAmount] = None,
+        limits: Optional[MandateLimits] = None,
     ) -> MandatePatchResult:
         """
-        Permanently shrink a mandate's scope to a subset of its current
-        scope. Monotonic — cannot be reversed, and cannot re-widen toward
-        the original scope. To restore scope, emit a new mandate.
+        Permanently shrink a mandate: fewer actions (``scope``), a lower
+        ``budget_total``, lower ``limits`` or a limit where there was none.
+        Never the other way round; to widen it, emit a new mandate. Give only
+        what you want to lower.
 
         Free — no token cost. ``correlation_id`` (your own id for this call, 1 to 128
         characters) is written inside the audit event; the result carries a ``receipt``.
@@ -723,18 +902,78 @@ class MandateClient:
         Raises
         ------
         PQAuthError(code="API_ERROR", status=400)
-            If scope is not a subset of the current scope, or is empty.
+            If nothing is given, or something would widen the mandate.
         PQAuthError(code="API_ERROR", status=409)
             If the mandate has been revoked.
 
         Examples
         --------
         >>> pq.mandate.narrow(mandate_id, ["read:crm"])
+        >>> pq.mandate.narrow(mandate_id, budget_total=100, limits={"pay": {"maxPerCall": 10}})
         """
         data = self._client._request(
-            "PATCH", _mandate_path(mandate_id), json=_change_body("narrow", correlation_id, scope=scope)
+            "PATCH", _mandate_path(mandate_id), json=_narrow_body(scope, budget_total, limits, correlation_id)
         )
         return _parse_patch_result(data)
+
+    def void(
+        self,
+        mandate_id: str,
+        *,
+        authorization_seq: Optional[int] = None,
+        idempotency_key: Optional[str] = None,
+        correlation_id: Optional[str] = None,
+    ) -> MandateVoidResult:
+        """
+        The action a verify() authorized did not happen (the payment was
+        rejected, the job failed): give back the budget it took and the call it
+        counted. Name it with ``authorization_seq`` or with its
+        ``idempotency_key``, one of the two. Once: asking again answers
+        ``alreadyVoided=True`` and returns nothing more.
+
+        Needs a full-access API key, never the agent's. Free; the platform
+        tokens of the verify stay charged.
+
+        Raises
+        ------
+        PQAuthError(code="API_ERROR", status=404)
+            If there is no such mandate or authorization
+            (``server_code="authorization_not_found"``).
+
+        Examples
+        --------
+        >>> check = pq.mandate.verify(token, "pay", 30, idempotency_key="invoice-4821")
+        >>> pq.mandate.void(mandate_id, idempotency_key="invoice-4821")   # the payment failed
+        """
+        data = self._client._request(
+            "POST", "/mandate/void", json=_void_body(mandate_id, authorization_seq, idempotency_key, correlation_id)
+        )
+        return _parse_void_result(data)
+
+    def revoke_all(
+        self,
+        *,
+        agent_id: Optional[str] = None,
+        issued_by: Optional[str] = None,
+        reason: Optional[str] = None,
+        correlation_id: Optional[str] = None,
+    ) -> MandateRevokeAllResult:
+        """
+        Revoke every mandate of an agent (``agent_id``), or emitted by one
+        issuer (``issued_by``), up to now: for an agent that was compromised, or
+        a person who left. One of the two. It holds from the moment it answers,
+        however many mandates there are; the ones emitted afterwards are not
+        affected. Needs a full-access API key. Free.
+
+        Examples
+        --------
+        >>> result = pq.mandate.revoke_all(agent_id="payer", reason="key leaked")
+        >>> pq.mandate.verify_revocation(result.receipt).valid
+        """
+        data = self._client._request(
+            "POST", "/mandate/revoke-all", json=_revoke_all_body(agent_id, issued_by, reason, correlation_id)
+        )
+        return _parse_revoke_all_result(data)
 
     def suspend(self, mandate_id: str, *, correlation_id: Optional[str] = None) -> MandatePatchResult:
         """
@@ -810,6 +1049,9 @@ class MandateClient:
         self,
         limit: Optional[int] = None,
         cursor: Optional[str] = None,
+        *,
+        agent_id: Optional[str] = None,
+        issued_by: Optional[str] = None,
     ) -> MandateListResult:
         """
         One page of this project's mandates, most recent first. Free — no
@@ -825,6 +1067,9 @@ class MandateClient:
             Mandates per page, 1 to 100. Default 50.
         cursor : str, optional
             The ``nextCursor`` of the previous page, exactly as received.
+        agent_id, issued_by : str, optional
+            Only the mandates of this agent, or emitted by this issuer. Keep the
+            same filters when you pass a ``cursor``.
 
         Returns
         -------
@@ -846,10 +1091,12 @@ class MandateClient:
         >>> if page.nextCursor:
         ...     page = pq.mandate.list(limit=20, cursor=page.nextCursor)
         """
-        data = self._client._request("GET", _list_path(limit, cursor))
+        data = self._client._request("GET", _list_path(limit, cursor, agent_id, issued_by))
         return _parse_list_result(data)
 
-    def list_all(self, limit: Optional[int] = None) -> Iterator[MandateState]:
+    def list_all(
+        self, limit: Optional[int] = None, *, agent_id: Optional[str] = None, issued_by: Optional[str] = None
+    ) -> Iterator[MandateState]:
         """
         Every mandate of this project, most recent first, following the pages
         for you. Free — no token cost. It makes one request per page (50 mandates
@@ -867,7 +1114,7 @@ class MandateClient:
         """
         cursor: Optional[str] = None
         while True:
-            page = self.list(limit=limit, cursor=cursor)
+            page = self.list(limit=limit, cursor=cursor, agent_id=agent_id, issued_by=issued_by)
             yield from page.mandates
             if page.nextCursor is None:
                 return
@@ -949,13 +1196,14 @@ class MandateClient:
         to: Optional[int] = None,
         limit: Optional[int] = None,
         cursor: Optional[str] = None,
+        resource: Optional[str] = None,
     ) -> MandateEventsQueryResult:
         """
         Search the events of ALL the mandates of the project, newest first: by mandate, type, action, API key,
-        ``correlation_id``, the trace id of a W3C ``traceparent`` header, and period. Free — no token cost.
+        ``correlation_id``, ``resource``, the trace id of a W3C ``traceparent`` header, and period. Free — no token cost.
 
         Every filter is an exact match, except the period (``from_`` <= at <= ``to``, Unix seconds). Without
-        ``mandate_id``, ``correlation_id`` or ``trace_id`` the period is the last 7 days unless you give ``from_``, and
+        ``mandate_id``, ``resource``, ``correlation_id`` or ``trace_id`` the period is the last 7 days unless you give ``from_``, and
         it may span at most 90 days. Page with ``cursor`` (the ``nextCursor`` of the previous page, as received) or use
         query_events_all().
 
@@ -983,7 +1231,9 @@ class MandateClient:
         """
         data = self._client._request(
             "GET",
-            _query_events_path(mandate_id, type, action, key_id, correlation_id, trace_id, from_, to, limit, cursor),
+            _query_events_path(
+                mandate_id, type, action, key_id, correlation_id, trace_id, from_, to, limit, cursor, resource
+            ),
         )
         return _parse_events_query_result(data)
 
@@ -1000,6 +1250,7 @@ class MandateClient:
         to: Optional[int] = None,
         limit: Optional[int] = None,
         cursor: Optional[str] = None,
+        resource: Optional[str] = None,
     ) -> Iterator[MandateProjectEvent]:
         """
         Every event that matches the filters of query_events(), newest first, following ``nextCursor`` page by page.
@@ -1013,7 +1264,7 @@ class MandateClient:
         while True:
             page = self.query_events(
                 mandate_id=mandate_id, type=type, action=action, key_id=key_id, correlation_id=correlation_id,
-                trace_id=trace_id, from_=from_, to=to, limit=limit, cursor=cursor,
+                trace_id=trace_id, from_=from_, to=to, limit=limit, cursor=cursor, resource=resource,
             )
             yield from page.events
             if page.nextCursor is None:
@@ -1106,6 +1357,28 @@ class MandateClient:
         listed = self.public_keys().keys if keys is None and not only_public_key else []
         return _run_receipt_check(
             receipt, public_key, pin_fingerprint, keys, expect_project_id, expect_mandate_id, listed, "fipsign"
+        )
+
+    def verify_revocation(
+        self,
+        receipt: Any,
+        *,
+        public_key: Union[str, Sequence[Any], None] = None,
+        pin_fingerprint: Union[str, Sequence[Any], None] = None,
+        keys: Any = None,
+        expect_project_id: Optional[str] = None,
+        expect_agent_id: Optional[str] = None,
+        expect_issued_by: Optional[str] = None,
+    ) -> MandateRevocationCheck:
+        """
+        Check the receipt of a revoke_all() on your own machine. Same as verify_mandate_revocation(), with the difference of
+        verify_receipt(): when you give neither ``public_key`` nor ``pin_fingerprint``, it checks with the keys FIPSign lists.
+        """
+        only_public_key = len(_as_list(public_key)) > 0 and len(_as_list(pin_fingerprint)) == 0
+        listed = self.public_keys().keys if keys is None and not only_public_key else []
+        return _run_revocation_check(
+            receipt, public_key, pin_fingerprint, keys, expect_project_id, expect_agent_id, expect_issued_by,
+            listed, "fipsign",
         )
 
     def verify_export(

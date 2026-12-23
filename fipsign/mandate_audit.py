@@ -33,6 +33,7 @@ from .types import (
     MandateEvent,
     MandateExportCheck,
     MandateReceiptCheck,
+    MandateRevocationCheck,
 )
 from .utils import canonicalize_for_signing
 
@@ -520,6 +521,66 @@ def _run_receipt_check(
         )
 
 
+def _run_revocation_check(
+    receipt: Any,
+    public_key: KeyInput,
+    pin_fingerprint: KeyInput,
+    keys: Any,
+    expect_project_id: Optional[str],
+    expect_agent_id: Optional[str],
+    expect_issued_by: Optional[str],
+    candidates: Sequence[Any],
+    fallback: str,
+) -> MandateRevocationCheck:
+    key_trust = "pinned"
+    try:
+        trust = _resolve_trust(public_key, pin_fingerprint, keys, candidates, fallback)
+        key_trust = trust.key_trust
+        if len(trust.trusted) == 0:
+            return MandateRevocationCheck(
+                valid=False, keyTrust=key_trust,
+                problems=trust.problems or ["there is no key to check the receipt with"],
+            )
+        raw = _receipt_input(receipt)
+        if not isinstance(raw, dict):
+            return MandateRevocationCheck(
+                valid=False, keyTrust=key_trust,
+                problems=["this is not the receipt of a revocation: it needs signed, signature, algorithm and keyFingerprint"],
+            )
+        problems = list(trust.problems)
+        seal_error = _check_seal(raw, trust.trusted)
+        if seal_error:
+            problems.append(seal_error)
+        statement, parse_error = _parse_statement(raw.get("signed"), "mandate.revocation")
+        if statement is None:
+            return MandateRevocationCheck(valid=False, keyTrust=key_trust, problems=[*problems, parse_error])
+
+        project_id, by, value = statement.get("projectId"), statement.get("by"), statement.get("value")
+        at, before = statement.get("at"), statement.get("revokedBeforeMs")
+        if not (
+            by in ("agentId", "issuedBy") and isinstance(value, str) and isinstance(project_id, str)
+            and _is_int(at) and _is_int(before)
+        ):
+            return MandateRevocationCheck(
+                valid=False, keyTrust=key_trust, problems=[*problems, "the signed statement is not a revocation"]
+            )
+        if expect_project_id is not None and project_id != expect_project_id:
+            problems.append(f"the revocation is of project {project_id}, not {expect_project_id}")
+        if expect_agent_id is not None and (by, value) != ("agentId", expect_agent_id):
+            problems.append(f"the revocation is not of agent {expect_agent_id}")
+        if expect_issued_by is not None and (by, value) != ("issuedBy", expect_issued_by):
+            problems.append(f"the revocation is not of issuer {expect_issued_by}")
+        return MandateRevocationCheck(
+            valid=len(problems) == 0, problems=problems, keyTrust=key_trust, projectId=project_id, by=by, value=value,
+            revokedAt=at, revokedBeforeMs=before,
+        )
+    except Exception as exc:  # noqa: BLE001 - verify_mandate_revocation() never raises
+        return MandateRevocationCheck(
+            valid=False, keyTrust=key_trust,
+            problems=[f"the receipt could not be checked: {str(exc) or type(exc).__name__}"],
+        )
+
+
 def _run_export_check(
     pages: Any, public_key: KeyInput, pin_fingerprint: KeyInput, keys: Any, fallback: str
 ) -> MandateExportCheck:
@@ -594,6 +655,31 @@ def verify_mandate_receipt(
     """
     return _run_receipt_check(
         receipt, public_key, pin_fingerprint, keys, expect_project_id, expect_mandate_id, [], "strict"
+    )
+
+
+def verify_mandate_revocation(
+    receipt: Any,
+    *,
+    public_key: KeyInput = None,
+    pin_fingerprint: KeyInput = None,
+    keys: Any = None,
+    expect_project_id: Optional[str] = None,
+    expect_agent_id: Optional[str] = None,
+    expect_issued_by: Optional[str] = None,
+) -> MandateRevocationCheck:
+    """
+    Check the receipt of a mandate.revoke_all() on your own machine: FIPSign's signature over what was revoked and until
+    when. **Never raises** and sends nothing anywhere. The keys are given as for verify_mandate_receipt().
+
+    Examples
+    --------
+    >>> check = verify_mandate_revocation(result.receipt, public_key=SAVED_PUBLIC_KEY, expect_agent_id="payer")
+    >>> if not check.valid:
+    ...     print(check.problems)
+    """
+    return _run_revocation_check(
+        receipt, public_key, pin_fingerprint, keys, expect_project_id, expect_agent_id, expect_issued_by, [], "strict"
     )
 
 

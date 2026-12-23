@@ -21,6 +21,7 @@ Mandate proof of possession (agent side):
 Mandate audit (FIPSign signs what it records about a mandate; you check it on your own machine):
   verify_mandate_receipt()  — checks a receipt (pq.mandate.emit()/suspend()/... return one) with a key you trust.
   verify_mandate_export()   — checks the whole log of a mandate (pq.mandate.export_all()): chain, checkpoints, signed head.
+  verify_mandate_revocation() — checks the receipt of pq.mandate.revoke_all().
   public_key_fingerprint()  — the fingerprint of a public key: save it and pass it as pin_fingerprint.
 """
 
@@ -31,7 +32,12 @@ from .errors import PQAuthError
 from .middleware import flask_middleware, fastapi_middleware
 from .ca import generate_key_pair
 from .agent import generate_agent_key_pair, sign_agent_call
-from .mandate_audit import public_key_fingerprint, verify_mandate_export, verify_mandate_receipt
+from .mandate_audit import (
+    public_key_fingerprint,
+    verify_mandate_export,
+    verify_mandate_receipt,
+    verify_mandate_revocation,
+)
 from .types import (
     # Token
     PQToken,
@@ -67,6 +73,8 @@ from .types import (
     MandateVerifyResult, MandateVerifyFailure, MandatePatchResult,
     MandateGetResult, MandateListResult,
     MandateDenyReason,
+    MandateAmount, MandateActionLimit, MandateLimits,
+    MandateVoidResult, MandateRevokeAllResult, MandateRevocationReceipt, MandateRevocationCheck,
     # Mandate audit
     MandateEvent, MandateEventType, MandateProjectEvent, MandateReceipt,
     MandatePublicKey, MandatePublicKeysResult,
@@ -126,8 +134,10 @@ __all__ = [
     "MandateVerifyResult", "MandateVerifyFailure", "MandatePatchResult",
     "MandateGetResult", "MandateListResult",
     "MandateDenyReason",
+    "MandateAmount", "MandateActionLimit", "MandateLimits",
+    "MandateVoidResult", "MandateRevokeAllResult", "MandateRevocationReceipt", "MandateRevocationCheck",
     # Mandate audit
-    "verify_mandate_receipt", "verify_mandate_export", "public_key_fingerprint",
+    "verify_mandate_receipt", "verify_mandate_export", "verify_mandate_revocation", "public_key_fingerprint",
     "MandateEvent", "MandateEventType", "MandateProjectEvent", "MandateReceipt",
     "MandatePublicKey", "MandatePublicKeysResult",
     "MandateLogHead", "MandateEventsResult", "MandateEventsQueryResult",
@@ -153,4 +163,4 @@ try:
     from importlib.metadata import version as _version
     __version__ = _version("fipsign-sdk")
 except Exception:
-    __version__ = "0.21.0"  # fallback si el paquete no está instalado
+    __version__ = "0.22.0"  # fallback si el paquete no está instalado

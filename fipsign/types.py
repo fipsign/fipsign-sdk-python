@@ -5,7 +5,7 @@ All are plain dataclasses — no behaviour, just structure.
 
 from __future__ import annotations
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Literal, Optional, Union
+from typing import Any, Dict, List, Literal, Optional, TypedDict, Union
 
 
 # ─── Token ────────────────────────────────────────────────────────────────────
@@ -95,17 +95,16 @@ VerifyFailure = Literal["rejected", "rate_limited", "quota_exhausted", "unavaila
 # Why mandate.verify() answered result="denied": the values of VerifyFailure, plus "outcome_unknown".
 #   "rejected"         FIPSign looked at the call and refused it (``reason`` says why: scope, budget, expired, revoked,
 #                      suspended, agent signature...) or the request was not well formed. Nothing was consumed.
-#   "rate_limited"     Your API key sent too many requests in the current minute. Nothing was consumed:
-#                      wait ``retry_after`` seconds and try again.
+#   "rate_limited"     Too many requests in the current minute, for your API key or for this mandate. Nothing was
+#                      consumed: wait ``retry_after`` seconds and try again.
 #   "quota_exhausted"  Your free tokens and your packs are used up. Nothing was consumed (the mandate budget is given
 #                      back) and waiting does not help: buy a pack from the dashboard.
-#   "unavailable"      FIPSign answered but could not check the call (for example, an invalid API key). Nothing was consumed.
+#   "unavailable"      FIPSign answered but could not check the call (an invalid API key, or
+#                      ``code="idempotency_in_progress"``). Nothing was consumed.
 #   "outcome_unknown"  NO usable answer arrived: timeout, network failure, an answer that could not be read, or a server
 #                      error. FIPSign may have granted the call, used up its budget and charged its tokens without you
-#                      ever hearing about it. Do not act as if it was granted and do not send it again blindly: with
-#                      ``agent_signature``, send the SAME call again while the signature is still valid ("granted" = it is
-#                      applied now, once; "agent_signature_replayed" = it was applied the first time); without one, compare
-#                      ``budgetConsumed`` of mandate.get(id) with the value you had before. See Mandate 02c in the guide.
+#                      ever hearing about it. Do not act as if it was granted. Repeat it with the same ``idempotency_key``:
+#                      it is applied once, whatever happened before. See Mandate 02c in the guide.
 # Decide on ``failure``, not on the text of ``reason``. A call that was not granted is always result="denied", so code
 # that only checks ``result != "granted"`` keeps working: it never acts on a call that may not have been granted.
 MandateVerifyFailure = Literal["rejected", "rate_limited", "quota_exhausted", "unavailable", "outcome_unknown"]
@@ -616,15 +615,38 @@ class KeyPairResult:
 # services. Two layers:
 #
 #   Immutable — covered by the ML-DSA signature: agentId, issuedBy,
-#               scopeOriginal, budgetTotal, expiresAt. Cannot change.
-#   Mutable   — stored server-side: scopeCurrent, budgetConsumed, status.
+#               scopeOriginal, budgetTotal, unit, decimals, limits,
+#               expiresAt. Cannot change.
+#   Mutable   — stored server-side: scopeCurrent, the budget and limits in
+#               force (narrow() only lowers them), what was consumed, status.
 #               Updated via narrow()/suspend()/resume()/revoke() without
 #               invalidating the token.
 #
 # See the developer guide's Mandate section for the full explanation of
 # the lifecycle and budget semantics.
 
-MandateStatus = Literal["active", "suspended", "revoked"]
+MandateStatus = Literal["active", "suspended", "revoked", "expired"]
+
+#: A budget, a cost or a maximum. A mandate without ``decimals`` counts whole units: an int (``25``). A mandate with
+#: ``decimals`` (crypto, cents) takes and gives every amount as a decimal string (``"12.5"``), never a float.
+MandateAmount = Union[int, str]
+
+
+class MandateActionLimit(TypedDict, total=False):
+    """
+    The rules of one action of a mandate, with the names the API uses. All are optional.
+
+    ``cost``: the price of one call (the caller cannot choose another). ``maxPerCall``: the most one call may cost.
+    ``maxTotal``: the most all the calls of this action may cost together. ``maxCalls``: how many calls it has.
+    """
+    cost:       MandateAmount
+    maxPerCall: MandateAmount
+    maxTotal:   MandateAmount
+    maxCalls:   int
+
+
+#: Rules per action, keyed by the action name: ``{"pay": {"maxPerCall": "100", "maxCalls": 20}}``.
+MandateLimits = Dict[str, MandateActionLimit]
 
 # Every value `reason` takes when mandate.verify() denies a call. `reason` can also
 # hold the plain error text of a failure that never reaches the mandate checks
@@ -637,9 +659,14 @@ MandateDenyReason = Literal[
     "mandate_suspended",
     "scope_not_authorized",
     "budget_exhausted",
+    "cost_mismatch",             # the action has a fixed cost and the call asked for another one
+    "cost_over_limit",           # over the maximum of one call of this action
+    "action_calls_exhausted",    # this action has no calls left
+    "action_budget_exhausted",   # this action has used up its own budget
+    "authorization_voided",      # the call with this idempotency_key was given back with mandate.void()
     "agent_signature_required",  # the mandate needs an agent_signature and none was sent
     "agent_signature_invalid",   # bad signature, wrong key, wrong algorithm, or lives too long
-    "agent_signature_mismatch",  # valid signature, but for another mandate, action or cost
+    "agent_signature_mismatch",  # valid signature, but for another mandate, action, cost or resource
     "agent_signature_replayed",  # this signature already authorized a call
 ]
 
@@ -683,15 +710,20 @@ class Mandate:
 
     ``keyRevoked`` is True when an emergency rotation of the project keys cut this mandate: ``status`` is then
     "revoked" and it can never be verified again. False otherwise.
+
+    Amounts (see MandateAmount) are ints, or decimal strings when the mandate has ``decimals``. ``budgetTotal`` and
+    ``budgetRemaining`` are None when the mandate has no budget limit; 0 is a budget of nothing.
+    ``limits`` are the rules per action in force now; ``consumedByAction`` and ``callsByAction`` say what each action
+    has used.
     """
     id:               str
     agentId:          str
     issuedBy:         str
     scopeOriginal:    List[str]
     scopeCurrent:     List[str]
-    budgetTotal:      int
-    budgetConsumed:   int
-    budgetRemaining:  int
+    budgetTotal:      Optional[MandateAmount]
+    budgetConsumed:   MandateAmount
+    budgetRemaining:  Optional[MandateAmount]
     status:           str  # MandateStatus
     issuedAt:         int
     expiresAt:        int
@@ -699,6 +731,11 @@ class Mandate:
     updatedAt:        int
     requiresAgentSignature: bool = False
     keyRevoked:       bool = False
+    unit:             Optional[str]            = None
+    decimals:         Optional[int]            = None
+    limits:           Optional[MandateLimits]  = None
+    consumedByAction: Dict[str, MandateAmount] = field(default_factory=dict)
+    callsByAction:    Dict[str, int]           = field(default_factory=dict)
 
 
 def _parse_mandate(d: Dict[str, Any]) -> "Mandate":
@@ -712,6 +749,11 @@ def _parse_mandate(d: Dict[str, Any]) -> "Mandate":
         expiresInSeconds=d["expiresInSeconds"], updatedAt=d["updatedAt"],
         requiresAgentSignature=bool(d.get("requiresAgentSignature", False)),
         keyRevoked=bool(d.get("keyRevoked", False)),
+        unit=d.get("unit"),
+        decimals=d.get("decimals"),
+        limits=d.get("limits"),
+        consumedByAction=d.get("consumedByAction") or {},
+        callsByAction=d.get("callsByAction") or {},
     )
 
 
@@ -727,11 +769,14 @@ class MandateEmitMandate:
     agentId:     str
     issuedBy:    str
     scope:       List[str]
-    budgetTotal: int
+    budgetTotal: Optional[MandateAmount]  # None: no limit
     expiresAt:   int
     status:      str  # MandateStatus
     token:       PQToken
     requiresAgentSignature: bool = False
+    unit:        Optional[str]           = None
+    decimals:    Optional[int]           = None
+    limits:      Optional[MandateLimits] = None
 
 
 @dataclass
@@ -769,14 +814,29 @@ class MandateVerifyResult:
     reason : str | None
         Set when denied. One of MandateDenyReason — "invalid_signature",
         "mandate_expired", "mandate_revoked", "mandate_suspended",
-        "scope_not_authorized", "budget_exhausted", "agent_signature_required",
+        "scope_not_authorized", "budget_exhausted", "cost_mismatch",
+        "cost_over_limit", "action_calls_exhausted", "action_budget_exhausted",
+        "authorization_voided", "agent_signature_required",
         "agent_signature_invalid", "agent_signature_mismatch",
         "agent_signature_replayed" — or the real error text of a failure that
         never reaches the mandate checks (an invalid API key, a rate limit, an
         exhausted token quota, a network error).
     actionMatched, budgetRemaining, expiresInSeconds : set when granted.
+        budgetRemaining is None when the mandate has no budget limit.
+    authorizationSeq : int | None
+        The number of this authorization, when granted: what mandate.void() takes.
+    replayed : bool
+        True when this answers a repeat of an idempotency_key: it was granted the first time and nothing was spent now.
+    actionBudgetRemaining, actionCallsRemaining : set when granted and the action has its own maximum.
     authorizedScope : set when denied for scope_not_authorized.
     budgetConsumedUnits, budgetTotalUnits : set when denied for budget_exhausted.
+    requiredCost : set when denied for cost_mismatch.
+    maxPerCall : set when denied for cost_over_limit.
+    actionConsumedUnits, actionMaxTotalUnits : set when denied for action_budget_exhausted.
+    actionCalls, actionMaxCalls : set when denied for action_calls_exhausted.
+    code : str | None
+        A stable name for a refusal that is not a mandate check: "idempotency_key_reused",
+        "idempotency_in_progress", "rate_limited", "token_quota_exhausted".
     failure : MandateVerifyFailure | None
         Why ``result`` is "denied": ``"rejected"`` (FIPSign refused the call), ``"rate_limited"``,
         ``"quota_exhausted"`` or ``"unavailable"`` (FIPSign answered and nothing was consumed), or
@@ -791,15 +851,26 @@ class MandateVerifyResult:
     result:               str  # "granted" | "denied"
     reason:               Optional[str]              = None
     actionMatched:        Optional[str]               = None
-    budgetRemaining:      Optional[int]                = None
+    budgetRemaining:      Optional[MandateAmount]      = None
     expiresInSeconds:     Optional[int]                 = None
     authorizedScope:      Optional[List[str]]            = None
-    budgetConsumedUnits:  Optional[int]                   = None
-    budgetTotalUnits:     Optional[int]                    = None
+    budgetConsumedUnits:  Optional[MandateAmount]         = None
+    budgetTotalUnits:     Optional[MandateAmount]          = None
     usage:                Optional[MandateEmitUsage]        = None
     failure:              Optional[MandateVerifyFailure]     = None
     retry_after:          Optional[int]                       = None
     receipt:              Optional["MandateReceipt"]          = None
+    authorizationSeq:      Optional[int]           = None
+    replayed:              bool                    = False
+    actionBudgetRemaining: Optional[MandateAmount] = None
+    actionCallsRemaining:  Optional[int]           = None
+    requiredCost:          Optional[MandateAmount] = None
+    maxPerCall:            Optional[MandateAmount] = None
+    actionConsumedUnits:   Optional[MandateAmount] = None
+    actionMaxTotalUnits:   Optional[MandateAmount] = None
+    actionCalls:           Optional[int]           = None
+    actionMaxCalls:        Optional[int]           = None
+    code:                  Optional[str]           = None
 
 
 @dataclass
@@ -811,6 +882,72 @@ class MandatePatchResult:
     updatedAt: Optional[int]       = None
     message:   Optional[str]       = None  # only set by suspend() on an already-suspended mandate
     receipt:   Optional["MandateReceipt"] = None  # FIPSign's signature over the event this change produced; None when nothing changed
+    budgetTotal: Optional[MandateAmount] = None  # set by narrow(): the budget now in force (None: no limit)
+    limits:      Optional[MandateLimits] = None  # set by narrow(): the limits now in force
+
+
+@dataclass
+class MandateVoidResult:
+    """
+    Result of mandate.void(): the authorization given back, and what the mandate has left.
+
+    ``alreadyVoided`` is True when it had been given back before (nothing more was returned).
+    """
+    mandateId:             str
+    authorizationSeq:      int
+    action:                str
+    cost:                  MandateAmount
+    budgetRemaining:       Optional[MandateAmount] = None  # None: no budget limit
+    actionBudgetRemaining: Optional[MandateAmount] = None
+    actionCallsRemaining:  Optional[int]           = None
+    alreadyVoided:         bool                    = False
+    receipt:               Optional["MandateReceipt"] = None
+
+
+@dataclass
+class MandateRevocationReceipt:
+    """FIPSign's signature over a revoke_all(). Check it with mandate.verify_revocation() or verify_mandate_revocation()."""
+    signed:         str
+    signature:      str
+    algorithm:      str
+    keyFingerprint: str
+
+    def to_dict(self) -> Dict[str, str]:
+        """The receipt as a plain dict, ready to store as JSON."""
+        return {
+            "signed": self.signed, "signature": self.signature,
+            "algorithm": self.algorithm, "keyFingerprint": self.keyFingerprint,
+        }
+
+
+@dataclass
+class MandateRevokeAllResult:
+    """
+    Result of mandate.revoke_all(). ``agentId`` or ``issuedBy`` says what was revoked; every mandate of it emitted up to
+    ``revokedAt`` (Unix seconds) is revoked.
+    """
+    message:   str
+    revokedAt: int
+    agentId:   Optional[str] = None
+    issuedBy:  Optional[str] = None
+    note:      Optional[str] = None
+    receipt:   Optional[MandateRevocationReceipt] = None
+
+
+@dataclass
+class MandateRevocationCheck:
+    """
+    What checking the receipt of a revoke_all() found. ``valid`` is True only if everything checks out; ``problems`` says
+    what did not. ``by`` is "agentId" or "issuedBy", ``value`` which one, ``revokedAt`` when (Unix seconds).
+    """
+    valid:           bool
+    keyTrust:        str  # MandateKeyTrust
+    problems:        List[str]     = field(default_factory=list)
+    projectId:       Optional[str] = None
+    by:              Optional[str] = None
+    value:           Optional[str] = None
+    revokedAt:       Optional[int] = None
+    revokedBeforeMs: Optional[int] = None
 
 
 @dataclass
@@ -850,12 +987,15 @@ MandateEventType = Literal[
     "verify_granted",
     "verify_denied",
     "verify_released",
+    "verify_replayed",
+    "verify_voided",
     "narrowed",
     "suspended",
     "resumed",
     "revoked",
     "chain_started",
     "checkpoint",
+    "denials_omitted",
     "log_limit_reached",
 ]
 

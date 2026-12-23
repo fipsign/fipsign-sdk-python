@@ -52,6 +52,11 @@ from .types import (
     MandateProjectEvent,
     MandatePublicKeysResult,
     MandateReceiptCheck,
+    MandateAmount,
+    MandateLimits,
+    MandateRevocationCheck,
+    MandateRevokeAllResult,
+    MandateVoidResult,
     MandateVerifyResult,
     MonthlyEntry,
     PackEntry,
@@ -80,6 +85,7 @@ from .mandate import (
     _export_path,
     _list_path as _mandate_list_path,
     _mandate_path,
+    _narrow_body,
     _parse_emit_result as _mandate_parse_emit_result,
     _parse_events_query_result,
     _parse_events_result,
@@ -87,11 +93,15 @@ from .mandate import (
     _parse_list_result as _mandate_parse_list_result,
     _parse_patch_result,
     _parse_public_keys_result,
+    _parse_revoke_all_result,
     _parse_verify_response as _mandate_parse_verify_response,
+    _parse_void_result,
     _query_events_path,
+    _revoke_all_body,
     _verify_body as _mandate_verify_body,
+    _void_body,
 )
-from .mandate_audit import _as_list, _run_export_check, _run_receipt_check
+from .mandate_audit import _as_list, _run_export_check, _run_receipt_check, _run_revocation_check
 
 DEFAULT_BASE_URL = "https://api.fipsign.dev"
 DEFAULT_TIMEOUT  = 10
@@ -698,15 +708,19 @@ class AsyncMandate:
         agent_id: str,
         issued_by: str,
         scope: List[str],
-        budget_total: int,
+        budget_total: Optional[MandateAmount],
         expires_in_seconds: int,
         agent_public_key: Optional[str] = None,
         *,
         correlation_id: Optional[str] = None,
+        unit: Optional[str] = None,
+        decimals: Optional[int] = None,
+        limits: Optional[MandateLimits] = None,
     ) -> MandateEmitResult:
         """Issue a new mandate. See MandateClient.emit() for full docs."""
         body = _mandate_emit_body(
-            agent_id, issued_by, scope, budget_total, expires_in_seconds, agent_public_key, correlation_id
+            agent_id, issued_by, scope, budget_total, expires_in_seconds, agent_public_key, correlation_id,
+            unit, decimals, limits,
         )
         data = await self._client._request("POST", "/mandate", json=body)
         return _mandate_parse_emit_result(data)
@@ -715,19 +729,24 @@ class AsyncMandate:
         self,
         token: PQToken,
         action: str,
-        cost: int,
+        cost: MandateAmount,
         *,
         agent_signature: Optional[PQToken] = None,
         receipt: bool = False,
         correlation_id: Optional[str] = None,
+        resource: Optional[str] = None,
+        idempotency_key: Optional[str] = None,
     ) -> MandateVerifyResult:
         """
         Check authorization. Never raises. See MandateClient.verify() for
         the full explanation, including why this bypasses self._client._request().
         ``receipt=True`` asks for FIPSign's signature over the event of this call;
-        ``correlation_id`` is your own id for it.
+        ``correlation_id`` is your own id for it; ``resource`` says what it acts on; ``idempotency_key`` makes
+        repeating it safe.
         """
-        body, problem = _mandate_verify_body(token, action, cost, agent_signature, receipt, correlation_id)
+        body, problem = _mandate_verify_body(
+            token, action, cost, agent_signature, receipt, correlation_id, resource, idempotency_key
+        )
         if body is None:
             return MandateVerifyResult(result="denied", reason=problem, failure="rejected")
 
@@ -753,13 +772,47 @@ class AsyncMandate:
         )
 
     async def narrow(
-        self, mandate_id: str, scope: List[str], *, correlation_id: Optional[str] = None
+        self,
+        mandate_id: str,
+        scope: Optional[List[str]] = None,
+        *,
+        correlation_id: Optional[str] = None,
+        budget_total: Optional[MandateAmount] = None,
+        limits: Optional[MandateLimits] = None,
     ) -> MandatePatchResult:
-        """Shrink scope. Free, monotonic. See MandateClient.narrow() for full docs."""
+        """Lower scope, budget or limits. Free, monotonic. See MandateClient.narrow() for full docs."""
         data = await self._client._request(
-            "PATCH", _mandate_path(mandate_id), json=_change_body("narrow", correlation_id, scope=scope)
+            "PATCH", _mandate_path(mandate_id), json=_narrow_body(scope, budget_total, limits, correlation_id)
         )
         return _parse_patch_result(data)
+
+    async def void(
+        self,
+        mandate_id: str,
+        *,
+        authorization_seq: Optional[int] = None,
+        idempotency_key: Optional[str] = None,
+        correlation_id: Optional[str] = None,
+    ) -> MandateVoidResult:
+        """Give back what an authorization took, when its action did not happen. See MandateClient.void()."""
+        data = await self._client._request(
+            "POST", "/mandate/void", json=_void_body(mandate_id, authorization_seq, idempotency_key, correlation_id)
+        )
+        return _parse_void_result(data)
+
+    async def revoke_all(
+        self,
+        *,
+        agent_id: Optional[str] = None,
+        issued_by: Optional[str] = None,
+        reason: Optional[str] = None,
+        correlation_id: Optional[str] = None,
+    ) -> MandateRevokeAllResult:
+        """Revoke every mandate of an agent or of an issuer emitted until now. See MandateClient.revoke_all()."""
+        data = await self._client._request(
+            "POST", "/mandate/revoke-all", json=_revoke_all_body(agent_id, issued_by, reason, correlation_id)
+        )
+        return _parse_revoke_all_result(data)
 
     async def suspend(self, mandate_id: str, *, correlation_id: Optional[str] = None) -> MandatePatchResult:
         """Pause a mandate. Free, idempotent. See MandateClient.suspend() for full docs."""
@@ -791,15 +844,20 @@ class AsyncMandate:
         self,
         limit: Optional[int] = None,
         cursor: Optional[str] = None,
+        *,
+        agent_id: Optional[str] = None,
+        issued_by: Optional[str] = None,
     ) -> MandateListResult:
         """
         One page of this project's mandates, most recent first. Free.
         See MandateClient.list() for full docs.
         """
-        data = await self._client._request("GET", _mandate_list_path(limit, cursor))
+        data = await self._client._request("GET", _mandate_list_path(limit, cursor, agent_id, issued_by))
         return _mandate_parse_list_result(data)
 
-    async def list_all(self, limit: Optional[int] = None) -> AsyncIterator[MandateState]:
+    async def list_all(
+        self, limit: Optional[int] = None, *, agent_id: Optional[str] = None, issued_by: Optional[str] = None
+    ) -> AsyncIterator[MandateState]:
         """
         Every mandate of this project, following the pages for you. Free.
         Use ``async for``. See MandateClient.list_all() for full docs.
@@ -811,7 +869,7 @@ class AsyncMandate:
         """
         cursor: Optional[str] = None
         while True:
-            page = await self.list(limit=limit, cursor=cursor)
+            page = await self.list(limit=limit, cursor=cursor, agent_id=agent_id, issued_by=issued_by)
             for m in page.mandates:
                 yield m
             if page.nextCursor is None:
@@ -867,11 +925,14 @@ class AsyncMandate:
         to: Optional[int] = None,
         limit: Optional[int] = None,
         cursor: Optional[str] = None,
+        resource: Optional[str] = None,
     ) -> MandateEventsQueryResult:
         """Search the events of all the mandates of the project, newest first. See MandateClient.query_events()."""
         data = await self._client._request(
             "GET",
-            _query_events_path(mandate_id, type, action, key_id, correlation_id, trace_id, from_, to, limit, cursor),
+            _query_events_path(
+                mandate_id, type, action, key_id, correlation_id, trace_id, from_, to, limit, cursor, resource
+            ),
         )
         return _parse_events_query_result(data)
 
@@ -888,6 +949,7 @@ class AsyncMandate:
         to: Optional[int] = None,
         limit: Optional[int] = None,
         cursor: Optional[str] = None,
+        resource: Optional[str] = None,
     ) -> AsyncIterator[MandateProjectEvent]:
         """
         Every event that matches the filters, newest first, following ``nextCursor``. Use ``async for``.
@@ -901,7 +963,7 @@ class AsyncMandate:
         while True:
             page = await self.query_events(
                 mandate_id=mandate_id, type=type, action=action, key_id=key_id, correlation_id=correlation_id,
-                trace_id=trace_id, from_=from_, to=to, limit=limit, cursor=cursor,
+                trace_id=trace_id, from_=from_, to=to, limit=limit, cursor=cursor, resource=resource,
             )
             for e in page.events:
                 yield e
@@ -954,6 +1016,25 @@ class AsyncMandate:
         listed = (await self.public_keys()).keys if keys is None and not only_public_key else []
         return _run_receipt_check(
             receipt, public_key, pin_fingerprint, keys, expect_project_id, expect_mandate_id, listed, "fipsign"
+        )
+
+    async def verify_revocation(
+        self,
+        receipt: Any,
+        *,
+        public_key: Union[str, Sequence[Any], None] = None,
+        pin_fingerprint: Union[str, Sequence[Any], None] = None,
+        keys: Any = None,
+        expect_project_id: Optional[str] = None,
+        expect_agent_id: Optional[str] = None,
+        expect_issued_by: Optional[str] = None,
+    ) -> MandateRevocationCheck:
+        """Check the receipt of a revoke_all() on your own machine. See MandateClient.verify_revocation()."""
+        only_public_key = len(_as_list(public_key)) > 0 and len(_as_list(pin_fingerprint)) == 0
+        listed = (await self.public_keys()).keys if keys is None and not only_public_key else []
+        return _run_revocation_check(
+            receipt, public_key, pin_fingerprint, keys, expect_project_id, expect_agent_id, expect_issued_by,
+            listed, "fipsign",
         )
 
     async def verify_export(
