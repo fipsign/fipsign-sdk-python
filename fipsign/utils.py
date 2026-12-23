@@ -5,6 +5,8 @@ Not part of the public API.
 
 from __future__ import annotations
 import hashlib
+import secrets
+import hmac
 import json
 import math
 import re
@@ -84,6 +86,9 @@ def _js_canonical(o: Any) -> str:
         return "[" + ",".join(_js_canonical(v) for v in o) + "]"
     if isinstance(o, dict):
         items = {(k if isinstance(k, str) else json.dumps(k)): v for k, v in o.items()}
+        if len(items) != len(o):
+            # For example 1 and "1": one of the two values would be left out of what gets signed.
+            raise TypeError("Two keys of this dict are the same key in JSON")
         return "{" + ",".join(_js_quote(k) + ":" + _js_canonical(items[k]) for k in _js_key_order(items)) + "}"
     raise TypeError("Object of type %s is not JSON serializable" % type(o).__name__)
 
@@ -106,16 +111,49 @@ def canonicalize_for_signing(obj: Any) -> str:
     return _js_canonical(obj)
 
 
-def zes_hash(data: Any) -> str:
-    """
-    SHA-256 hex digest of the canonicalized form of ``data``.
+# The "zesAlg" claim of a salted zes token. A zes token without it is unsalted (SHA-256 of the data).
+ZES_SALTED_ALGORITHM = "HMAC-SHA256"
+_ZES_SALT = re.compile(r"[0-9a-f]{64}")
 
-    Used by Zes.sign()/Zes.verify() and AsyncZes.sign()/AsyncZes.verify()
-    (Zero-Exposure Signing). Byte-identical to the JS SDK's zes hash and
-    the manual recipe documented in the REST guide (section 03b), since
-    both use the same recursive key-sort as canonicalize_for_signing().
+
+def zes_new_salt() -> str:
+    """A random salt for one zes signature: 32 bytes, in hex."""
+    return secrets.token_hex(32)
+
+
+def zes_hash(data: Any, salt: Optional[str] = None) -> str:
     """
-    return hashlib.sha256(canonicalize_for_signing(data).encode("utf-8")).hexdigest()
+    What a zes token signs, in hex: the canonicalized form of ``data``, as
+    HMAC-SHA256 keyed with ``salt``, or as plain SHA-256 without one.
+
+    Used by Zes and AsyncZes (Zero-Exposure Signing). Byte-identical to the
+    JS SDK, since both use the same recursive key-sort as
+    canonicalize_for_signing().
+    """
+    message = canonicalize_for_signing(data).encode("utf-8")
+    if salt is None:
+        return hashlib.sha256(message).hexdigest()
+    return hmac.new(bytes.fromhex(salt), message, hashlib.sha256).hexdigest()
+
+
+def zes_match(payload: Dict[str, Any], data: Any, salt: Optional[str]) -> Tuple[bool, Optional[str]]:
+    """
+    Whether ``data`` is what the verified zes token ``payload`` was signed over, and the error when that
+    cannot be told. Raises PQAuthError MISSING_SALT for a salted token without its salt.
+    """
+    algorithm = payload.get("zesAlg")
+    if algorithm is None:
+        return payload.get("sub") == "zes:" + zes_hash(data), None
+    if algorithm != ZES_SALTED_ALGORITHM:
+        return False, 'Unknown zes algorithm "%s" — update fipsign-sdk' % algorithm
+    if not salt:
+        raise PQAuthError(
+            "This zes token is salted: pass the salt that zes.sign() returned, as zes.verify(token, data, salt)",
+            "MISSING_SALT",
+        )
+    if not isinstance(salt, str) or not _ZES_SALT.fullmatch(salt):
+        return False, None
+    return payload.get("sub") == "zes:" + zes_hash(data, salt), None
 
 
 def parse_retry_after(value: Optional[str]) -> Optional[int]:

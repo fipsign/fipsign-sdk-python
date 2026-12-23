@@ -171,6 +171,31 @@ The signature covers `generatedAt`, so an old list cannot pass as a new one, but
 
 ---
 
+## Sign data without sending it (zes)
+
+`zes.sign()` hashes your data on your machine and signs only the hash. The data never reaches the API.
+
+```python
+record = {"patient": "Jane Doe", "diagnosis": "confidential"}
+
+result = pq.zes.sign(record)
+# Store result.token and result.salt next to the record.
+
+check = pq.zes.verify(result.token, record, result.salt)
+if not check.valid or not check.dataMatches:
+    raise PermissionError("invalid or altered")
+```
+
+- **The salt.** The hash is HMAC-SHA256 of the data, keyed with a random salt that is not in the token and is never sent to the API. Without it, whoever sees the token cannot find the data by trying guesses. Keep it as you keep the data: whoever needs to check the data needs the salt.
+- **What is hashed.** The data as JSON, keys sorted, with the same result as the JavaScript SDK. Values JSON cannot carry (`bytes`, `set`, `datetime`) raise `TypeError`. For a file, pass a hash of the file as a string.
+- **Lifetime.** A zes token is a normal token: it expires (1 hour by default, 24 hours at most) and can be revoked.
+
+**Upgrading from 0.16.0 or older**
+
+- `zes.sign()` now salts by default: store the `salt` it returns and pass it to `zes.verify()`, which raises `MISSING_SALT` without it. Tokens you already have need no salt.
+- Older versions cannot verify salted tokens. If one service signs and another verifies, upgrade the one that verifies first.
+- `zes.sign(data, salted=False)` keeps the old plain SHA-256. Use it only for data nobody can guess.
+
 ## Why ML-DSA-65?
 
 JWT with RS256/ES256 and standard OAuth tokens rely on ECDSA or RSA — both breakable by Shor's algorithm on a sufficiently powerful quantum computer. ML-DSA-65 is based on lattice problems (Module-LWE / Module-SIS) with no known quantum speedup. Standardized by NIST in August 2024 as FIPS 204.
