@@ -31,8 +31,6 @@ from __future__ import annotations
 
 import base64
 import functools
-import hashlib
-import hmac
 import json as _json
 from typing import Any, Callable, Optional, Union
 
@@ -215,62 +213,3 @@ def fastapi_middleware(pq: PQAuth) -> Callable:
         return result.payload
 
     return dependency
-
-
-# ─── Webhook signature verification helper ────────────────────────────────────
-
-def verify_webhook_signature(
-    payload_bytes: bytes,
-    signature_header: str,
-    secret: str,
-) -> bool:
-    """
-    Verify the HMAC-SHA256 signature on an incoming webhook request.
-
-    Parameters
-    ----------
-    payload_bytes : bytes
-        Raw request body bytes (do not decode before passing).
-    signature_header : str
-        Value of the ``X-PQAuth-Signature`` header (format: ``sha256=<hex>``).
-    secret : str
-        The webhook secret shown at registration time.
-
-    Returns
-    -------
-    bool
-        True if the signature is valid.
-
-    Examples
-    --------
-    Flask:
-
-    >>> @app.route("/webhooks/fipsign", methods=["POST"])
-    ... def webhook():
-    ...     sig = request.headers.get("X-PQAuth-Signature", "")
-    ...     if not verify_webhook_signature(request.data, sig, WEBHOOK_SECRET):
-    ...         abort(401)
-    ...     event = request.json
-    ...     ...
-
-    FastAPI:
-
-    >>> @app.post("/webhooks/fipsign")
-    ... async def webhook(request: Request):
-    ...     body = await request.body()
-    ...     sig = request.headers.get("X-PQAuth-Signature", "")
-    ...     if not verify_webhook_signature(body, sig, WEBHOOK_SECRET):
-    ...         raise HTTPException(401)
-    ...     event = await request.json()
-    ...     ...
-    """
-    if not signature_header.startswith("sha256="):
-        return False
-
-    expected = "sha256=" + hmac.new(
-        secret.encode("utf-8"),
-        payload_bytes,
-        hashlib.sha256,
-    ).hexdigest()
-
-    return hmac.compare_digest(signature_header, expected)

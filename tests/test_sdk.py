@@ -415,7 +415,7 @@ def run() -> None:
     # ─── 10 Webhooks ─────────────────────────────────────────────────────────
     section("10 · webhooks — skipped (dashboard-only)")
     print(f"  [2mℹ Webhook management is dashboard-only. Configure at app.fipsign.dev[0m")
-    print(f"  [2m  Webhooks fire automatically on sign(), verify(), revoke() events.[0m")
+    print(f"  [2m  Webhooks report revocations, key rotations, mandate and balance events.[0m")
 
     # ─── 11 Distinct signatures for identical payloads ───────────────────────
     section("11 · Distinct signatures for identical payloads")
@@ -437,7 +437,7 @@ def run() -> None:
     # ─── 12 Webhook delivery confirmation ────────────────────────────────────
     section("12 · Webhook delivery + HMAC — skipped (dashboard-only)")
     print(f"  [2mℹ Webhooks are configured from the dashboard, not via SDK.[0m")
-    print(f"  [2m  Verify HMAC con verify_webhook_signature() de fipsign.middleware.[0m")
+    print(f"  [2m  Se verifican con fipsign.verify_webhook() (ver tests/test_webhooks.py).[0m")
 
     # ─── 13 generate_key_pair() ──────────────────────────────────────────────
     section("13 · generate_key_pair()")

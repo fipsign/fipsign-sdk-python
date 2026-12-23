@@ -307,6 +307,30 @@ if not check.valid or not check.dataMatches:
 - Older versions cannot verify salted tokens. If one service signs and another verifies, upgrade the one that verifies first.
 - `zes.sign(data, salted=False)` keeps the old plain SHA-256. Use it only for data nobody can guess.
 
+## Webhooks
+
+FIPSign can tell your server what your own calls don't: an agent was refused, a mandate is running out of budget, a token or an API key was revoked, your balance is low. Add the address of your server in the [dashboard](https://app.fipsign.dev) and verify what arrives with the secret it shows:
+
+```python
+from fipsign import verify_webhook, PQAuthError
+
+@app.post("/webhooks/fipsign")                      # Flask
+def webhook():
+    try:
+        event = verify_webhook(request.get_data(), request.headers, WEBHOOK_SECRET)
+    except PQAuthError:
+        return "", 400                              # not sent by FIPSign, altered, or too old
+    if event.type == "mandate.budget_low":
+        warn_owner(event.data["mandateId"])
+    return "", 200                                  # any 2xx; anything else is retried
+```
+
+- Pass `verify_webhook()` the body **as received**, before any JSON parsing.
+- The same event can arrive more than once: use `event.id` to ignore repeats.
+- `token.revoked` names a token by `tokenHash`; `token_hash(token)` computes it for a token you hold. For `kind: "subject"`, refuse every token of `data["sub"]` whose `_iatms` is not later than `data["revokedBeforeMs"]`.
+- The signature follows [Standard Webhooks](https://www.standardwebhooks.com), so its libraries verify it too.
+- **Upgrading from 0.23.0 or older:** `verify_webhook_signature()` is gone, and so are the `token.signed`, `token.rejected` and `limit.*` events.
+
 ## Why ML-DSA-65?
 
 JWT with RS256/ES256 and standard OAuth tokens rely on ECDSA or RSA — both breakable by Shor's algorithm on a sufficiently powerful quantum computer. ML-DSA-65 is based on lattice problems (Module-LWE / Module-SIS) with no known quantum speedup. Standardized by NIST in August 2024 as FIPS 204.

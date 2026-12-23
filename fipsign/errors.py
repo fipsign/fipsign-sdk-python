@@ -24,6 +24,8 @@ class PQAuthError(Exception):
             NETWORK_ERROR       — connection failed
             MISSING_SUB         — sign() called without ``sub`` field
             INVALID_ARGUMENT    — an argument of the wrong type or form
+            INVALID_TOKEN       — not a token (token_hash())
+            INVALID_WEBHOOK     — a webhook request that FIPSign did not send, was altered, or is too old
     status : int | None
         HTTP status code returned by the server, if applicable.
     server_code : str | None

@@ -32,6 +32,7 @@ from .errors import PQAuthError
 from .middleware import flask_middleware, fastapi_middleware
 from .ca import generate_key_pair
 from .agent import generate_agent_key_pair, sign_agent_call
+from .webhooks import verify_webhook, token_hash
 from .mandate_audit import (
     public_key_fingerprint,
     verify_mandate_export,
@@ -57,7 +58,7 @@ from .types import (
     # usage()
     UsageResult, UsageCurrent, MonthlyEntry, PackEntry,
     # webhooks
-    WebhookResult, WebhookGetResult, WebhookInfo,
+    WebhookEvent, WebhookEventType,
     # health
     HealthResult,
     # CA
@@ -118,7 +119,7 @@ __all__ = [
     # usage()
     "UsageResult", "UsageCurrent", "MonthlyEntry", "PackEntry",
     # webhooks
-    "WebhookResult", "WebhookGetResult", "WebhookInfo",
+    "verify_webhook", "token_hash", "WebhookEvent", "WebhookEventType",
     # health
     "HealthResult",
     # CA
@@ -163,4 +164,4 @@ try:
     from importlib.metadata import version as _version
     __version__ = _version("fipsign-sdk")
 except Exception:
-    __version__ = "0.23.0"  # fallback si el paquete no está instalado
+    __version__ = "0.24.0"  # fallback si el paquete no está instalado
