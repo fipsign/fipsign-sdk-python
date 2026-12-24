@@ -214,6 +214,7 @@ class MonthlyEntry:
     tokensUsed: int
     fromFree:   int
     fromPack:   int
+    operations: int = 0   # calls of the month that cost tokens
 
 
 @dataclass
