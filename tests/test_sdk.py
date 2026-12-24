@@ -360,6 +360,7 @@ def run() -> None:
         if not isinstance(r.current.totalRemaining, int):raise AssertionError("missing current.totalRemaining")
         if not isinstance(r.monthlyHistory, list):       raise AssertionError("monthlyHistory is not a list")
         if len(r.monthlyHistory) != 6:                   raise AssertionError(f"monthlyHistory has {len(r.monthlyHistory)} entries, expected 6")
+        if not all(isinstance(m.operations, int) for m in r.monthlyHistory): raise AssertionError("missing monthlyHistory.operations")
         if not isinstance(r.packs, list):                raise AssertionError("packs is not a list")
         if not r.developer.get("email"):                 raise AssertionError("missing developer.email")
         log("month",          r.current.month)

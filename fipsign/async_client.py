@@ -1281,6 +1281,7 @@ class AsyncPQAuth:
                     tokensUsed = e["tokensUsed"],
                     fromFree   = e["fromFree"],
                     fromPack   = e["fromPack"],
+                    operations = e.get("operations", 0),
                 )
                 for e in data.get("monthlyHistory", [])
             ],

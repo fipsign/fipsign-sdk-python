@@ -418,7 +418,8 @@ class PQAuth:
         -------
         UsageResult
             .current        — month, freeUsed, freeRemaining, freeLimit, packRemaining, totalRemaining
-            .monthlyHistory — list of 6 MonthlyEntry (oldest → newest)
+            .monthlyHistory — list of 6 MonthlyEntry (oldest → newest): month, tokensUsed, fromFree,
+                              fromPack, operations (calls of the month that cost tokens)
             .packs          — list of PackEntry for purchased packs
             .developer      — {"email": "..."}
             .note           — informational string
@@ -447,6 +448,7 @@ class PQAuth:
                     tokensUsed=e["tokensUsed"],
                     fromFree=e["fromFree"],
                     fromPack=e["fromPack"],
+                    operations=e.get("operations", 0),
                 )
                 for e in data.get("monthlyHistory", [])
             ],
