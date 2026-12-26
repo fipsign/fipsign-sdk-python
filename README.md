@@ -241,9 +241,17 @@ check = verify_mandate_export(pages, pin_fingerprint=fingerprint)   # or public_
 print(check.valid, check.complete, check.problems)
 ```
 
+**Pass the receipts you kept.** An export is checked against itself and FIPSign's signatures, so a history rewritten and signed again would pass. Your receipts are what shows it: each one is checked and compared with the log (version 0.28.0 or later).
+
+```python
+check = verify_mandate_export(pages, pin_fingerprint=fingerprint, receipts=saved_receipts)
+print(check.valid, check.receiptsMatched, check.problems)
+```
+
 | Field | Meaning |
 |---|---|
 | `valid` | Every event follows the one before it and is what it says it is, and every signature that is in the export verifies. `problems` lists what does not |
+| `receiptsMatched` | How many of the `receipts` you passed are good and are in the log as they say. A receipt the log does not hold makes `valid` false; one that is older than the export, or later than the pages you passed, is listed in `notes` as not compared |
 | `complete` | The log starts at event 1 and ends in a checkpoint that seals everything before it. A log that is `valid` but not `complete` has events at its end that only the signed head (or a receipt you hold) protects |
 | `keyTrust` | `"pinned"`: the key was fixed by you (`public_key` or `pin_fingerprint`). `"fipsign"`: you gave neither, so the keys came from FIPSign (`mandate.verify_receipt()` and `mandate.verify_export()` only): that detects a log that was altered, but not a key that FIPSign itself replaced |
 

@@ -1027,9 +1027,10 @@ class AsyncMandate:
         public_key: Union[str, Sequence[Any], None] = None,
         pin_fingerprint: Union[str, Sequence[Any], None] = None,
         keys: Any = None,
+        receipts: Any = None,
     ) -> MandateExportCheck:
         """Check the pages of an export on your own machine. Makes no request. See MandateClient.verify_export()."""
-        return _run_export_check(pages, public_key, pin_fingerprint, keys, "fipsign")
+        return _run_export_check(pages, public_key, pin_fingerprint, keys, "fipsign", receipts)
 
 
 # ─── AsyncPQAuth ──────────────────────────────────────────────────────────────

@@ -1338,6 +1338,8 @@ class MandateExportCheck:
         The log starts at event 1, ends with a verified checkpoint that seals everything before it, and nothing follows.
         A log that is ``valid`` but not ``complete`` has events at its end that only the signed head (or a receipt you
         hold) protects.
+    receiptsMatched : int
+        How many of the ``receipts`` you passed are good and were found in the log as they say. 0 when you passed none.
     """
     valid:         bool
     problems:      List[str]
@@ -1351,3 +1353,4 @@ class MandateExportCheck:
     sealedThrough: int = 0
     headChecked:   bool = False
     complete:      bool = False
+    receiptsMatched: int = 0

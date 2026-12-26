@@ -335,11 +335,59 @@ def _check_receipt(
     return problems, project_id, mandate_id, event
 
 
+def _compare_receipts(
+    receipts: List[Any], trusted: Dict[str, str], project_id: str, mandate_id: str,
+    events: List[Dict[str, Any]], by_seq: Dict[int, Dict[str, Any]], all_pages: bool,
+) -> Tuple[List[str], List[str], int]:
+    """
+    The receipts the caller kept, against the events of the export: (problems, notes, matched). A receipt holds the hash of its
+    event, and that hash contains the one of the event before it: if the log holds the same hash at that seq, nothing up to there
+    was changed since the receipt.
+    """
+    problems: List[str] = []
+    notes: List[str] = []
+    matched = 0
+    first = events[0] if events else None
+    last = events[-1]["seq"] if events else 0
+    for i, receipt in enumerate(receipts):
+        label = f"receipt {i + 1}"
+        found, _, _, event = _check_receipt(_receipt_input(receipt), trusted, project_id, mandate_id)
+        if found or event is None:
+            problems.extend(f"{label}: {p}" for p in found)
+            continue  # a receipt that does not check out says nothing about the log
+        seq = event["seq"]
+        if seq > last:
+            if all_pages:
+                problems.append(
+                    f"{label} is of event {seq}, but the log ends at event {last}: events are missing, "
+                    "or this export was made before the receipt (export again)"
+                )
+            else:
+                notes.append(f"{label} is of event {seq}, which is after the pages you passed: not compared")
+            continue
+        # The event just before the first one of the export is still named by it, in prevHash.
+        if first is not None and seq == first["seq"] - 1:
+            logged: Optional[str] = first["prevHash"]
+        else:
+            logged = by_seq[seq]["hash"] if seq in by_seq else None
+        if logged is None:
+            if first is not None and seq < first["seq"]:
+                notes.append(f"{label} is of event {seq}, which is older than this export: not compared")
+            else:
+                problems.append(f"{label} is of event {seq}, which the export does not hold")
+            continue
+        if logged != event["hash"]:
+            problems.append(f"{label}: event {seq} in the log is not the one the receipt is of (the history was changed)")
+        else:
+            matched += 1
+    return problems, notes, matched
+
+
 def _empty_export_check(trust_problems: List[str], key_trust: str, problems: List[str]) -> MandateExportCheck:
     return MandateExportCheck(valid=False, problems=[*trust_problems, *problems], notes=[], keyTrust=key_trust)
 
 
-def _check_export(pages: Any, trust: _Trust) -> MandateExportCheck:
+def _check_export(pages: Any, trust: _Trust, receipts: List[Any]) -> MandateExportCheck:
     items = list(pages) if isinstance(pages, (list, tuple)) else [pages]
     if len(items) == 0 or not all(
         isinstance(pg, dict) and isinstance(pg.get("events"), list)
@@ -454,8 +502,14 @@ def _check_export(pages: Any, trust: _Trust) -> MandateExportCheck:
     # The last page says there is nothing after it, but the signed head is further on: the end of the chain was cut off.
     if head is not None and last_page_is_last and _is_int(head_seq) and head_seq > last_seq:
         problems.append(f"head: FIPSign holds events up to {head_seq}, the export ends at {last_seq}: events are missing at the end")
+    # 4. the receipts the caller kept
+    compared_problems, compared_notes, matched = _compare_receipts(
+        receipts, trust.trusted, project_id, mandate_id, events, by_seq, last_page_is_last
+    )
+    problems.extend(compared_problems)
+    notes.extend(compared_notes)
     return MandateExportCheck(
-        valid=len(problems) == 0, problems=problems, notes=notes, keyTrust=trust.key_trust,
+        valid=len(problems) == 0, problems=problems, notes=notes, keyTrust=trust.key_trust, receiptsMatched=matched,
         projectId=project_id, mandateId=mandate_id, events=len(events), lastSeq=last_seq, checkpoints=checkpoints,
         sealedThrough=sealed_through, headChecked=head_checked,
         complete=bool(events) and starts_at_one and last_is_checkpoint and sealed_through == last_seq - 1 and last_page_is_last,
@@ -582,7 +636,7 @@ def _run_revocation_check(
 
 
 def _run_export_check(
-    pages: Any, public_key: KeyInput, pin_fingerprint: KeyInput, keys: Any, fallback: str
+    pages: Any, public_key: KeyInput, pin_fingerprint: KeyInput, keys: Any, fallback: str, receipts: Any = None
 ) -> MandateExportCheck:
     key_trust = "pinned"
     try:
@@ -594,7 +648,7 @@ def _run_export_check(
                 valid=False, keyTrust=key_trust, notes=[],
                 problems=trust.problems or ["there is no key to check the export with"],
             )
-        return _check_export(pages, trust)
+        return _check_export(pages, trust, list(_as_list(receipts)))
     except Exception as exc:  # noqa: BLE001 - verify_mandate_export() never raises
         return MandateExportCheck(
             valid=False, keyTrust=key_trust, notes=[],
@@ -689,6 +743,7 @@ def verify_mandate_export(
     public_key: KeyInput = None,
     pin_fingerprint: KeyInput = None,
     keys: Any = None,
+    receipts: Any = None,
 ) -> MandateExportCheck:
     """
     Check the audit log of a mandate, as mandate.export_all() returns it, on your own machine: every event follows the one
@@ -701,6 +756,10 @@ def verify_mandate_export(
     fingerprint is the one you pinned. Without either, nothing is trusted and the check fails:
     ``pq.mandate.verify_export()`` checks against the keys of the export when you give nothing.
 
+    Pass the ``receipts`` you kept (one, or a list): each is checked like verify_mandate_receipt() does and compared with
+    the log, and ``receiptsMatched`` says how many it holds as they say. This is what shows a history that was rewritten
+    after you got them: an export checked only against itself and FIPSign's signatures cannot.
+
     ``complete`` says whether the log starts at event 1 and ends in a checkpoint that seals everything before it. A log that
     is ``valid`` but not ``complete`` has events at its end that only the signed head (or a receipt you hold) protects.
 
@@ -708,13 +767,13 @@ def verify_mandate_export(
     -------
     MandateExportCheck
         .valid, .problems, .notes, .keyTrust, .projectId, .mandateId, .events, .lastSeq, .checkpoints,
-        .sealedThrough, .headChecked, .complete
+        .sealedThrough, .headChecked, .complete, .receiptsMatched
 
     Examples
     --------
     >>> pages = pq.mandate.export_all(mandate_id)
-    >>> check = verify_mandate_export(pages, pin_fingerprint=SAVED_FINGERPRINT)
+    >>> check = verify_mandate_export(pages, pin_fingerprint=SAVED_FINGERPRINT, receipts=saved_receipts)
     >>> if not check.valid:
     ...     print(check.problems)
     """
-    return _run_export_check(pages, public_key, pin_fingerprint, keys, "strict")
+    return _run_export_check(pages, public_key, pin_fingerprint, keys, "strict", receipts)
