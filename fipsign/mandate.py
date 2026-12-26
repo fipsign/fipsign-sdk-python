@@ -1400,10 +1400,11 @@ class MandateClient:
         public_key: Union[str, Sequence[Any], None] = None,
         pin_fingerprint: Union[str, Sequence[Any], None] = None,
         keys: Any = None,
+        receipts: Any = None,
     ) -> MandateExportCheck:
         """
         Check the pages of an export (see export_all()) on your own machine. Same as verify_mandate_export(), with one
         difference: when you give neither ``public_key`` nor ``pin_fingerprint``, it checks with the keys the export
         itself carries and says ``keyTrust="fipsign"`` (see verify_receipt()). Makes no request.
         """
-        return _run_export_check(pages, public_key, pin_fingerprint, keys, "fipsign")
+        return _run_export_check(pages, public_key, pin_fingerprint, keys, "fipsign", receipts)

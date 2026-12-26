@@ -15,6 +15,7 @@ What it checks:
   - logs made here with a fresh project key (ML-DSA-44, -65 and -87): checkpoints, signed head, several pages, non-ASCII text,
     a history rewritten with a recomputed chain, events missing at the start, in the middle and at the end;
   - the key rules: a list of keys that comes from FIPSign is only trusted through a pinned fingerprint;
+  - the receipts the caller kept, compared with the export: a history rewritten and signed again shows only there;
   - what the SDK hands back (receipt objects, export pages) checks out as it is and after a round trip through JSON;
   - verify_mandate_receipt() and verify_mandate_export() never raise, whatever they are given.
 """
@@ -853,6 +854,64 @@ def verification_sections():
     check("a checkpoint that is for another project: not valid, and says so", not e.valid and any("it is for another project" in p for p in e.problems), repr(e.problems))
 
     # ─── fingerprints ────────────────────────────────────────────────────────
+    section("5a. The receipts the caller kept, compared with the export")
+    both = [KEY_A["fingerprint"], KEY_B["fingerprint"]]
+    e = verify_mandate_export(EX2, pin_fingerprint=both, receipts=list(R.values()))
+    check("every real receipt, from before and after the rotation, is found in the real export", e.valid and e.receiptsMatched == len(R), repr(e))
+    e = verify_mandate_export(EX2, pin_fingerprint=both)
+    check("without receipts: nothing changes and receiptsMatched is 0", e.valid and e.receiptsMatched == 0 and not any("receipt" in n for n in e.notes), repr(e))
+    e = verify_mandate_export(EX1, public_key=KEY_A["publicKey"], receipts={"success": True, "receipt": R["granted"]})
+    check("one receipt, given as the whole answer it came in", e.valid and e.receiptsMatched == 1, repr(e))
+    e = verify_mandate_export(EX1, public_key=KEY_A["publicKey"], receipts={**R["granted"], "signature": R["denied"]["signature"]})
+    check("a receipt that does not check out fails the export check, and is not counted",
+          not e.valid and e.receiptsMatched == 0 and any(p.startswith("receipt 1: the signature does not verify") for p in e.problems), repr(e.problems))
+    e = verify_mandate_export(EX1, public_key=KEY_A["publicKey"], receipts=[R["emitted"], "text", None])
+    check("something that is not a receipt is reported by its place in the list; the good one still counts",
+          not e.valid and e.receiptsMatched == 1 and any(p.startswith("receipt 2: this is not a receipt") for p in e.problems)
+          and any(p.startswith("receipt 3:") for p in e.problems), repr(e))
+
+    # A history rewritten by somebody who holds the key: the chain is recomputed and signed again.
+    P, M = Project(), "mdt_rw"
+    real = make_log(P, M, SPEC)
+    rewritten = make_log(P, M, [{**sp, "fields": {"action": "a", "cost": 9}} if i == 1 else sp for i, sp in enumerate(SPEC)])
+
+    def receipt_of(events, seq):
+        ev = events[seq - 1]
+        return {**P.seal("mandate.receipt", M, seq, ev["hash"], ev["at"]), "event": ev}
+
+    e = verify_mandate_export(pages_of(P, M, rewritten, 3), public_key=P.public_key)
+    check("a rewritten history signed again passes on its own: only a receipt can show it", e.valid and e.complete, repr(e))
+    e = verify_mandate_export(pages_of(P, M, rewritten, 3), public_key=P.public_key, receipts=[receipt_of(real, 3)])
+    check("...and a receipt of a later event shows it (its hash contains the one of the changed event)",
+          not e.valid and e.receiptsMatched == 0 and len(e.problems) == 1 and "event 3 in the log is not the one the receipt is of" in e.problems[0], repr(e.problems))
+    e = verify_mandate_export(pages_of(P, M, rewritten, 3), public_key=P.public_key, receipts=[receipt_of(real, 1)])
+    check("a receipt from before the change still fits", e.valid and e.receiptsMatched == 1, repr(e))
+
+    e = verify_mandate_export(pages_of(P, M, real[:4], 100), public_key=P.public_key, receipts=[receipt_of(real, 6)])
+    check("the log ends before the event of a receipt: not valid",
+          not e.valid and any("log ends at event 4: events are missing, or this export was made before the receipt" in p for p in e.problems), repr(e.problems))
+    e = verify_mandate_export(pages_of(P, M, real, 3)[:1], public_key=P.public_key, receipts=[receipt_of(real, 6)])
+    check("only some of the pages: a later receipt is a note, not a failure",
+          e.valid and e.receiptsMatched == 0 and any("receipt 1 is of event 6, which is after the pages you passed" in n for n in e.notes), repr(e))
+
+    late = pages_of(P, M, real[3:], 100)
+    e = verify_mandate_export(late, public_key=P.public_key, receipts=[receipt_of(real, 3)])
+    check("the event just before the first one is compared through prevHash", e.valid and e.receiptsMatched == 1, repr(e))
+    e = verify_mandate_export(late, public_key=P.public_key, receipts=[receipt_of(rewritten, 3)])
+    check("...and a different one there is a problem", not e.valid and any("not the one the receipt is of" in p for p in e.problems), repr(e.problems))
+    e = verify_mandate_export(late, public_key=P.public_key, receipts=[receipt_of(real, 1)])
+    check("a receipt older than that is a note: not compared",
+          e.valid and e.receiptsMatched == 0 and any("older than this export: not compared" in n for n in e.notes), repr(e))
+
+    other = make_log(P, "mdt_other", SPEC)
+    foreign = {**P.seal("mandate.receipt", "mdt_other", 1, other[0]["hash"], other[0]["at"]), "event": other[0]}
+    e = verify_mandate_export(pages_of(P, M, real, 100), public_key=P.public_key, receipts=[foreign])
+    check("a receipt of another mandate: not valid, says so",
+          not e.valid and any(p.startswith("receipt 1: the receipt is for mandate mdt_other") for p in e.problems), repr(e.problems))
+
+    e = verify_mandate_export(EX2, pin_fingerprint=both, receipts=[verify_mandate_receipt(R["emitted"], public_key=KEY_A["publicKey"]).event])
+    check("an event alone is not a receipt", not e.valid and e.receiptsMatched == 0, repr(e.problems))
+
     section("5b. public_key_fingerprint")
     fp = public_key_fingerprint(KEY_A["publicKey"])
     check("public_key_fingerprint gives the fingerprint FIPSign shows", fp == KEY_A["fingerprint"] and fp == sha(base64.b64decode(KEY_A["publicKey"])), fp)
@@ -888,7 +947,8 @@ def verification_sections():
             [[]], [{"events": "nope"}], object(), Hostile(), b"bytes", 10 ** 400]
     OPTS = [{}, {"public_key": KEY_A["publicKey"]}, {"pin_fingerprint": KEY_A["fingerprint"]}, {"public_key": 5}, {"pin_fingerprint": [1, 2]},
             {"keys": "x"}, {"keys": [None, 5, {}, {"publicKey": 7}]}, {"public_key": [KEY_A["publicKey"], None]}, {"pin_fingerprint": KEY_A["fingerprint"], "keys": object()}]
-    fns = [verify_mandate_receipt, verify_mandate_export]
+    fns = [verify_mandate_receipt, verify_mandate_export,
+           lambda j, **o: verify_mandate_export(j, **o, receipts=[None, 5, {"event": {}}, Hostile()])]
     threw = not_false = calls = 0
     for j in JUNK:
         for o in OPTS:
