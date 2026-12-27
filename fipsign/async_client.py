@@ -10,7 +10,7 @@ Use this in FastAPI, aiohttp, or any asyncio-based application.
 from __future__ import annotations
 
 import re
-from typing import Any, AsyncIterator, Dict, List, Optional, Sequence, Union
+from typing import Any, AsyncIterator, Dict, List, Optional, Sequence, Tuple, Union
 from urllib.parse import urlencode
 
 try:
@@ -34,7 +34,8 @@ from .certificates import (
 )
 from .errors import PQAuthError
 from .utils import (
-    api_error, canonicalize_for_signing, parse_retry_after, verify_failure_result, zes_hash,
+    checked_answer, canonicalize_for_signing, parse_retry_after, verify_failure_result, zes_hash,
+    verify_success_result,
     ZES_SALTED_ALGORITHM, zes_match, zes_new_salt,
     sign_body, sign_meta, sign_usage, token_value,
 )
@@ -210,7 +211,7 @@ class AsyncCA:
         if organizational_unit is not None:
             body["organizationalUnit"] = organizational_unit
 
-        data = await self._client._request("POST", "/ca/issue", json=body)
+        data = await self._client._request("POST", "/ca/issue", json=body, carries=("certificate", "meta"))
         m    = data["meta"]
         u    = data["usage"]
 
@@ -254,7 +255,7 @@ class AsyncCA:
         if reason is not None:
             body["reason"] = reason
 
-        data = await self._client._request("POST", "/ca/revoke", json=body)
+        data = await self._client._request("POST", "/ca/revoke", json=body, carries=("revokedAt",))
         u    = data["usage"]
         return CaRevokeCertResult(
             certId    = data["certId"],
@@ -703,7 +704,7 @@ class AsyncMandate:
             agent_id, issued_by, scope, budget_total, expires_in_seconds, agent_public_key, correlation_id,
             unit, decimals, limits,
         )
-        data = await self._client._request("POST", "/mandate", json=body)
+        data = await self._client._request("POST", "/mandate", json=body, carries=("mandate",))
         return _mandate_parse_emit_result(data)
 
     async def verify(
@@ -763,7 +764,8 @@ class AsyncMandate:
     ) -> MandatePatchResult:
         """Lower scope, budget or limits. Free, monotonic. See MandateClient.narrow() for full docs."""
         data = await self._client._request(
-            "PATCH", _mandate_path(mandate_id), json=_narrow_body(scope, budget_total, limits, correlation_id)
+            "PATCH", _mandate_path(mandate_id), json=_narrow_body(scope, budget_total, limits, correlation_id),
+            carries=("status",)
         )
         return _parse_patch_result(data)
 
@@ -777,7 +779,8 @@ class AsyncMandate:
     ) -> MandateVoidResult:
         """Give back what an authorization took, when its action did not happen. See MandateClient.void()."""
         data = await self._client._request(
-            "POST", "/mandate/void", json=_void_body(mandate_id, authorization_seq, idempotency_key, correlation_id)
+            "POST", "/mandate/void", json=_void_body(mandate_id, authorization_seq, idempotency_key, correlation_id),
+            carries=("authorizationSeq",)
         )
         return _parse_void_result(data)
 
@@ -791,28 +794,32 @@ class AsyncMandate:
     ) -> MandateRevokeAllResult:
         """Revoke every mandate of an agent or of an issuer emitted until now. See MandateClient.revoke_all()."""
         data = await self._client._request(
-            "POST", "/mandate/revoke-all", json=_revoke_all_body(agent_id, issued_by, reason, correlation_id)
+            "POST", "/mandate/revoke-all", json=_revoke_all_body(agent_id, issued_by, reason, correlation_id),
+            carries=("revokedAt",)
         )
         return _parse_revoke_all_result(data)
 
     async def suspend(self, mandate_id: str, *, correlation_id: Optional[str] = None) -> MandatePatchResult:
         """Pause a mandate. Free, idempotent. See MandateClient.suspend() for full docs."""
         data = await self._client._request(
-            "PATCH", _mandate_path(mandate_id), json=_change_body("suspend", correlation_id)
+            "PATCH", _mandate_path(mandate_id), json=_change_body("suspend", correlation_id),
+            carries=("status",)
         )
         return _parse_patch_result(data, with_message=True)
 
     async def resume(self, mandate_id: str, *, correlation_id: Optional[str] = None) -> MandatePatchResult:
         """Reactivate a suspended mandate. Free. See MandateClient.resume() for full docs."""
         data = await self._client._request(
-            "PATCH", _mandate_path(mandate_id), json=_change_body("resume", correlation_id)
+            "PATCH", _mandate_path(mandate_id), json=_change_body("resume", correlation_id),
+            carries=("status",)
         )
         return _parse_patch_result(data)
 
     async def revoke(self, mandate_id: str, *, correlation_id: Optional[str] = None) -> MandatePatchResult:
         """Permanently terminate a mandate. Free, irreversible. See MandateClient.revoke()."""
         data = await self._client._request(
-            "PATCH", _mandate_path(mandate_id), json=_change_body("revoke", correlation_id)
+            "PATCH", _mandate_path(mandate_id), json=_change_body("revoke", correlation_id),
+            carries=("status",)
         )
         return _parse_patch_result(data)
 
@@ -1114,6 +1121,7 @@ class AsyncPQAuth:
         path:   str,
         *,
         json: Optional[Dict[str, Any]] = None,
+        carries: Tuple[str, ...] = (),
     ) -> Dict[str, Any]:
         resp = await self._send(method, path, json=json)
 
@@ -1126,10 +1134,8 @@ class AsyncPQAuth:
                 resp.status_code,
             )
 
-        if not resp.is_success or not data.get("success", False):
-            raise api_error(resp.status_code, data, parse_retry_after(resp.headers.get("Retry-After")))
-
-        return data
+        retry_after = parse_retry_after(resp.headers.get("Retry-After"))
+        return checked_answer(resp.status_code, resp.is_success, data, retry_after, carries)
 
     async def sign(
         self,
@@ -1154,7 +1160,10 @@ class AsyncPQAuth:
         --------
         >>> result = await pq.sign("user_123", role="admin", expires_in_seconds=3600)
         """
-        data = await self._request("POST", "/sign", json=sign_body(sub, expires_in_seconds, fields))
+        data = await self._request(
+            "POST", "/sign", json=sign_body(sub, expires_in_seconds, fields),
+            carries=("token", "meta", "usage")
+        )
         t = data["token"]
         return SignResult(
             token = PQToken(
@@ -1181,7 +1190,10 @@ class AsyncPQAuth:
         --------
         >>> result = await pq.sign_jwt("user_123", aud="billing-api")
         """
-        data = await self._request("POST", "/sign?format=jwt", json=sign_body(sub, expires_in_seconds, fields))
+        data = await self._request(
+            "POST", "/sign?format=jwt", json=sign_body(sub, expires_in_seconds, fields),
+            carries=("token", "meta", "usage")
+        )
         return JwtSignResult(token=data["token"], meta=sign_meta(data["meta"]), usage=sign_usage(data["usage"]))
 
     async def verify(self, token: Union[PQToken, Dict[str, Any], str]) -> VerifyResult:
@@ -1210,7 +1222,7 @@ class AsyncPQAuth:
             except ValueError:
                 data = None
             if resp.is_success and isinstance(data, dict) and data.get("success", False):
-                return VerifyResult(valid=True, payload=data.get("payload"))
+                return verify_success_result(resp.status_code, data)
             return verify_failure_result(
                 resp.status_code, data, parse_retry_after(resp.headers.get("Retry-After"))
             )
@@ -1231,7 +1243,7 @@ class AsyncPQAuth:
         body: Dict[str, Any] = {"token": token_value(token)}
         if reason is not None:
             body["reason"] = reason
-        data = await self._request("POST", "/revoke", json=body)
+        data = await self._request("POST", "/revoke", json=body, carries=("message",))
         return RevokeResult(
             success   = data.get("success", False),
             message   = data.get("message", ""),
@@ -1254,7 +1266,7 @@ class AsyncPQAuth:
         body: Dict[str, Any] = {"sub": sub}
         if reason is not None:
             body["reason"] = reason
-        data = await self._request("POST", "/revoke-subject", json=body)
+        data = await self._request("POST", "/revoke-subject", json=body, carries=("revokedAt",))
         return RevokeSubjectResult(
             success   = data.get("success", False),
             message   = data.get("message", ""),

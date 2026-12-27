@@ -328,7 +328,7 @@ class CA:
         if organizational_unit is not None:
             body["organizationalUnit"] = organizational_unit
 
-        data = self._client._request("POST", "/ca/issue", json=body)
+        data = self._client._request("POST", "/ca/issue", json=body, carries=("certificate", "meta"))
         m    = data["meta"]
         u    = data["usage"]
 
@@ -390,7 +390,7 @@ class CA:
         if reason is not None:
             body["reason"] = reason
 
-        data = self._client._request("POST", "/ca/revoke", json=body)
+        data = self._client._request("POST", "/ca/revoke", json=body, carries=("revokedAt",))
         u    = data["usage"]
         return CaRevokeCertResult(
             certId    = data["certId"],

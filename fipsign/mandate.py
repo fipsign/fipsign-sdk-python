@@ -737,7 +737,7 @@ class MandateClient:
             agent_id, issued_by, scope, budget_total, expires_in_seconds, agent_public_key, correlation_id,
             unit, decimals, limits,
         )
-        data = self._client._request("POST", "/mandate", json=body)
+        data = self._client._request("POST", "/mandate", json=body, carries=("mandate",))
         return _parse_emit_result(data)
 
     # ── verify() ─────────────────────────────────────────────────────────────
@@ -916,7 +916,8 @@ class MandateClient:
         >>> pq.mandate.narrow(mandate_id, budget_total=100, limits={"pay": {"maxPerCall": 10}})
         """
         data = self._client._request(
-            "PATCH", _mandate_path(mandate_id), json=_narrow_body(scope, budget_total, limits, correlation_id)
+            "PATCH", _mandate_path(mandate_id), json=_narrow_body(scope, budget_total, limits, correlation_id),
+            carries=("status",)
         )
         return _parse_patch_result(data)
 
@@ -950,7 +951,8 @@ class MandateClient:
         >>> pq.mandate.void(mandate_id, idempotency_key="invoice-4821")   # the payment failed
         """
         data = self._client._request(
-            "POST", "/mandate/void", json=_void_body(mandate_id, authorization_seq, idempotency_key, correlation_id)
+            "POST", "/mandate/void", json=_void_body(mandate_id, authorization_seq, idempotency_key, correlation_id),
+            carries=("authorizationSeq",)
         )
         return _parse_void_result(data)
 
@@ -975,7 +977,8 @@ class MandateClient:
         >>> pq.mandate.verify_revocation(result.receipt).valid
         """
         data = self._client._request(
-            "POST", "/mandate/revoke-all", json=_revoke_all_body(agent_id, issued_by, reason, correlation_id)
+            "POST", "/mandate/revoke-all", json=_revoke_all_body(agent_id, issued_by, reason, correlation_id),
+            carries=("revokedAt",)
         )
         return _parse_revoke_all_result(data)
 
@@ -996,7 +999,8 @@ class MandateClient:
         >>> pq.mandate.suspend(mandate_id)
         """
         data = self._client._request(
-            "PATCH", _mandate_path(mandate_id), json=_change_body("suspend", correlation_id)
+            "PATCH", _mandate_path(mandate_id), json=_change_body("suspend", correlation_id),
+            carries=("status",)
         )
         return _parse_patch_result(data, with_message=True)
 
@@ -1015,7 +1019,8 @@ class MandateClient:
         >>> pq.mandate.resume(mandate_id)
         """
         data = self._client._request(
-            "PATCH", _mandate_path(mandate_id), json=_change_body("resume", correlation_id)
+            "PATCH", _mandate_path(mandate_id), json=_change_body("resume", correlation_id),
+            carries=("status",)
         )
         return _parse_patch_result(data)
 
@@ -1031,7 +1036,8 @@ class MandateClient:
         >>> pq.mandate.revoke(mandate_id)
         """
         data = self._client._request(
-            "PATCH", _mandate_path(mandate_id), json=_change_body("revoke", correlation_id)
+            "PATCH", _mandate_path(mandate_id), json=_change_body("revoke", correlation_id),
+            carries=("status",)
         )
         return _parse_patch_result(data)
 

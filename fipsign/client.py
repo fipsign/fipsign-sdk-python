@@ -9,14 +9,15 @@ For async usage see the async_client module (httpx-based).
 from __future__ import annotations
 
 import re
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 import requests
 from requests.exceptions import ConnectionError, Timeout
 
 from .errors import PQAuthError
 from .utils import (
-    api_error, parse_retry_after, sign_body, sign_meta, sign_usage, token_value, verify_failure_result,
+    checked_answer, parse_retry_after, sign_body, sign_meta, sign_usage, token_value, verify_failure_result,
+    verify_success_result,
 )
 from .types import (
     HealthResult,
@@ -143,6 +144,7 @@ class PQAuth:
         path: str,
         *,
         json: Optional[Dict[str, Any]] = None,
+        carries: Tuple[str, ...] = (),
     ) -> Dict[str, Any]:
         resp = self._send(method, path, json=json)
 
@@ -155,10 +157,8 @@ class PQAuth:
                 resp.status_code,
             )
 
-        if not resp.ok or not data.get("success", False):
-            raise api_error(resp.status_code, data, parse_retry_after(resp.headers.get("Retry-After")))
-
-        return data
+        retry_after = parse_retry_after(resp.headers.get("Retry-After"))
+        return checked_answer(resp.status_code, resp.ok, data, retry_after, carries)
 
     # ── sign() ────────────────────────────────────────────────────────────────
 
@@ -204,7 +204,10 @@ class PQAuth:
         >>> result = pq.sign("order_456", amount=299.99, currency="USD", expires_in_seconds=300)
         >>> result = pq.sign("doc_789", hash="sha256:abc...", signed_by="alice")
         """
-        data = self._request("POST", "/sign", json=sign_body(sub, expires_in_seconds, fields))
+        data = self._request(
+            "POST", "/sign", json=sign_body(sub, expires_in_seconds, fields),
+            carries=("token", "meta", "usage")
+        )
         t = data["token"]
         return SignResult(
             token=PQToken(
@@ -238,7 +241,10 @@ class PQAuth:
         >>> result = pq.sign_jwt("user_123", aud="billing-api")
         >>> headers = {"Authorization": f"Bearer {result.token}"}
         """
-        data = self._request("POST", "/sign?format=jwt", json=sign_body(sub, expires_in_seconds, fields))
+        data = self._request(
+            "POST", "/sign?format=jwt", json=sign_body(sub, expires_in_seconds, fields),
+            carries=("token", "meta", "usage")
+        )
         return JwtSignResult(token=data["token"], meta=sign_meta(data["meta"]), usage=sign_usage(data["usage"]))
 
     # ── verify() ──────────────────────────────────────────────────────────────
@@ -293,7 +299,7 @@ class PQAuth:
             except ValueError:
                 data = None
             if resp.ok and isinstance(data, dict) and data.get("success", False):
-                return VerifyResult(valid=True, payload=data.get("payload"))
+                return verify_success_result(resp.status_code, data)
             return verify_failure_result(
                 resp.status_code, data, parse_retry_after(resp.headers.get("Retry-After"))
             )
@@ -343,7 +349,7 @@ class PQAuth:
         if reason is not None:
             body["reason"] = reason
 
-        data = self._request("POST", "/revoke", json=body)
+        data = self._request("POST", "/revoke", json=body, carries=("message",))
         return RevokeResult(
             success=data.get("success", False),
             message=data.get("message", ""),
@@ -393,7 +399,7 @@ class PQAuth:
         if reason is not None:
             body["reason"] = reason
 
-        data = self._request("POST", "/revoke-subject", json=body)
+        data = self._request("POST", "/revoke-subject", json=body, carries=("revokedAt",))
         return RevokeSubjectResult(
             success=data.get("success", False),
             message=data.get("message", ""),

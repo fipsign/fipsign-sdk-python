@@ -10,7 +10,7 @@ import hmac
 import json
 import math
 import re
-from typing import Any, Dict, Optional, Union
+from typing import Any, Dict, Optional, Tuple, Union
 
 from .errors import PQAuthError
 from .types import PQToken, SignMeta, SignUsage, VerifyResult
@@ -230,6 +230,33 @@ def api_error(status: int, data: Any, retry_after: Optional[int]) -> PQAuthError
         server_code=server_code if isinstance(server_code, str) else None,
         retry_after=retry_after,
     )
+
+
+def incomplete_answer(field: str) -> str:
+    return f'The answer says success but has no "{field}": it did not come from FIPSign. Check base_url'
+
+
+def checked_answer(
+    status: int, ok: bool, data: Any, retry_after: Optional[int], carries: Tuple[str, ...]
+) -> Dict[str, Any]:
+    """
+    The answer of a call, or the error it is. ``carries`` names what the caller is going to use from it: an
+    answer that says success without it did not come from FIPSign (a wrong base_url, something in between).
+    """
+    if not ok or not isinstance(data, dict) or not data.get("success", False):
+        raise api_error(status, data, retry_after)
+    for field in carries:
+        if data.get(field) is None:
+            raise PQAuthError(incomplete_answer(field), "API_ERROR", status)
+    return data
+
+
+def verify_success_result(status: int, data: Dict[str, Any]) -> VerifyResult:
+    """A POST /verify answer that says success is only "valid" when it says so and brings the token's data."""
+    if data.get("valid") is True and isinstance(data.get("payload"), dict):
+        return VerifyResult(valid=True, payload=data["payload"])
+    message = data.get("error") or incomplete_answer("payload")
+    return VerifyResult(valid=False, error=message, failure="unavailable")
 
 
 def verify_failure_result(status: int, data: Any, retry_after: Optional[int]) -> VerifyResult:
