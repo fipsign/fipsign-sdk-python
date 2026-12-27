@@ -183,6 +183,88 @@ class ZesVerifyResult:
     retry_after: Optional[int]            = None
 
 
+# ─── seal ─────────────────────────────────────────────────────────────────────
+
+@dataclass
+class SealMeta:
+    projectId: str
+    tokenCost: int
+    source:    str
+
+
+@dataclass
+class SealCreateResult:
+    """
+    Returned by seal.create(). ``seal`` is the seal file, as a dict: keep it, as JSON, next to the document.
+    """
+    seal:           Dict[str, Any]
+    sealId:         str
+    sealedAt:       int
+    hash:           str
+    keyFingerprint: str
+    reference:      Optional[str]
+    meta:           SealMeta
+    usage:          SignUsage
+
+
+@dataclass
+class SealCheck:
+    """
+    Returned by verify_seal(), verify_seal_offline() and seal.verify().
+
+    ``reason`` says why a seal is not good: ``"document_changed"``, ``"annulled"``, ``"not_on_record"``,
+    ``"bad_signature"``, ``"untrusted_key"`` (offline) or ``"not_a_seal"``. ``failure`` is ``"rejected"`` when the seal
+    was checked and is not good, and ``"rate_limited"`` or ``"unavailable"`` when it could not be checked.
+    ``reference`` is what whoever sealed it wrote: their words, not checked by FIPSign.
+    """
+    valid:          bool
+    reason:         Optional[str] = None
+    sealId:         Optional[str] = None
+    projectId:      Optional[str] = None
+    sealedAt:       Optional[int] = None
+    annulledAt:     Optional[int] = None
+    keyFingerprint: Optional[str] = None
+    reference:      Optional[str] = None
+    failure:        Optional[str] = None
+    error:          Optional[str] = None
+    retry_after:    Optional[int] = None
+
+
+@dataclass
+class SealSummary:
+    sealId:         str
+    hash:           str
+    reference:      Optional[str]
+    sealedBy:       Optional[str]   # name of the API key that made it, or "dashboard"
+    sealedAt:       int
+    annulledAt:     Optional[int]
+    keyFingerprint: str
+
+
+@dataclass
+class SealListResult:
+    seals:      List[SealSummary]
+    nextCursor: Optional[str] = None
+
+
+@dataclass
+class SealGetResult:
+    sealId:         str
+    hash:           str
+    reference:      Optional[str]
+    sealedBy:       Optional[str]
+    sealedAt:       int
+    annulledAt:     Optional[int]
+    keyFingerprint: str
+    seal:           Optional[Dict[str, Any]] = None
+
+
+@dataclass
+class SealAnnulResult:
+    sealId:     str
+    annulledAt: int
+
+
 # ─── revoke() ─────────────────────────────────────────────────────────────────
 
 @dataclass

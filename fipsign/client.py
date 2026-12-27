@@ -36,6 +36,7 @@ from .types import (
 from .ca import CA
 from .zes import Zes
 from .mandate import MandateClient
+from .seal import Seal
 
 DEFAULT_BASE_URL = "https://api.fipsign.dev"
 DEFAULT_TIMEOUT = 10  # seconds
@@ -140,6 +141,7 @@ class PQAuth:
         self.ca = CA(self)
         self.zes = Zes(self)
         self.mandate = MandateClient(self)
+        self.seal = Seal(self)
 
     # ── Private: HTTP wrapper ─────────────────────────────────────────────────
 

@@ -40,6 +40,7 @@ from .mandate_audit import (
     verify_mandate_receipt,
     verify_mandate_revocation,
 )
+from .seal import verify_seal, verify_seal_offline
 from .types import (
     # Token
     PQToken,
@@ -84,6 +85,8 @@ from .types import (
     MandateLogHead, MandateEventsResult, MandateEventsQueryResult,
     MandateExportHead, MandateExportPage,
     MandateKeyTrust, MandateReceiptCheck, MandateExportCheck,
+    # Seals
+    SealCreateResult, SealMeta, SealCheck, SealSummary, SealListResult, SealGetResult, SealAnnulResult,
 )
 
 if TYPE_CHECKING:
@@ -98,6 +101,8 @@ __all__ = [
     "PQAuth",
     "AsyncPQAuth",
     "PQAuthError",
+    "verify_seal", "verify_seal_offline",
+    "SealCreateResult", "SealMeta", "SealCheck", "SealSummary", "SealListResult", "SealGetResult", "SealAnnulResult",
     "flask_middleware",
     "fastapi_middleware",
     "generate_key_pair",
@@ -169,4 +174,4 @@ try:
     from importlib.metadata import version as _version
     __version__ = _version("fipsign-sdk")
 except Exception:
-    __version__ = "0.31.0"  # fallback si el paquete no está instalado
+    __version__ = "0.32.0"  # fallback si el paquete no está instalado

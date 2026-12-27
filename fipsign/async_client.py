@@ -120,6 +120,7 @@ from .mandate import (
     _verify_body as _mandate_verify_body,
     _void_body,
 )
+from .seal import AsyncSeal
 from .mandate_audit import _as_list, _run_export_check, _run_receipt_check, _run_revocation_check
 
 DEFAULT_BASE_URL = "https://api.fipsign.dev"
@@ -1101,6 +1102,7 @@ class AsyncPQAuth:
         self.ca       = AsyncCA(self)
         self.zes      = AsyncZes(self)
         self.mandate  = AsyncMandate(self)
+        self.seal     = AsyncSeal(self)
 
     async def __aenter__(self) -> "AsyncPQAuth":
         return self

@@ -399,6 +399,49 @@ if not check.valid or not check.dataMatches:
 - Older versions cannot verify salted tokens. If one service signs and another verifies, upgrade the one that verifies first.
 - `zes.sign(data, salted=False)` keeps the old plain SHA-256. Use it only for data nobody can guess.
 
+## Seal a document (prove years later that it has not changed)
+
+A seal says "this document, exactly so, was sealed by this project at this time". It does not expire and signs nobody in.
+The document never leaves your machine: only its SHA-512 is sent. Sealing costs tokens; checking is free and needs no
+account.
+
+```python
+import json, os
+from pathlib import Path
+from fipsign import PQAuth
+
+pq = PQAuth(os.environ["FIPSIGN_API_KEY"])   # a full-access key, or a "Seal" key
+
+made = pq.seal.create(Path("contract.pdf"), reference="Contract 2027-14")
+Path("contract.pdf.seal.json").write_text(json.dumps(made.seal), "utf-8")   # keep the two together
+```
+
+Whoever receives the two files checks them:
+
+```python
+import json
+from pathlib import Path
+from fipsign import verify_seal
+
+check = verify_seal(json.loads(Path("contract.pdf.seal.json").read_text("utf-8")), Path("contract.pdf"))
+if check.valid:
+    print("Sealed at", check.sealedAt, "by project", check.projectId)
+elif check.failure == "rejected":
+    print("Not good:", check.reason)   # document_changed, annulled, not_on_record…
+else:
+    print("Could not be checked:", check.error)
+```
+
+- A document is its bytes, a `pathlib.Path`, or `sha512=`. A text is not taken: it could be a file name.
+- `pq.seal.list(document)`, `pq.seal.get(seal_id)` and `pq.seal.annul(seal_id)` need a full-access key. Annulling cannot be undone.
+- Rotating your keys does not change seals already made.
+- `verify_seal_offline(seal, document, pin_fingerprint=…)` checks without FIPSign, if you know the fingerprint of the
+  project's key (`public_key_fingerprint()`). It cannot see that a seal was annulled, or that it was made with a stolen
+  signing key: ask FIPSign whenever you can.
+- A seal proves that the document existed, unchanged, on that date and which project sealed it. It does not say which
+  person signed it, and the date comes from FIPSign's clock: it is not a qualified electronic signature or timestamp.
+- With `AsyncPQAuth` the same calls are awaited: `await pq.seal.create(…)`.
+
 ## Webhooks
 
 FIPSign can tell your server what your own calls don't: an agent was refused, a mandate is running out of budget, a token or an API key was revoked, your balance is low. Add the address of your server in the [dashboard](https://app.fipsign.dev) and verify what arrives with the secret it shows:
