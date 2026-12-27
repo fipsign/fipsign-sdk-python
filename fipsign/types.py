@@ -913,6 +913,10 @@ class MandateVerifyResult:
         "agent_signature_replayed", "mandate_has_no_agent_key" — or the real error text of a failure that
         never reaches the mandate checks (an invalid API key, a rate limit, an
         exhausted token quota, a network error).
+    mandateId, agentId, issuedBy : str | None
+        Which mandate this was, its agent and who gave the permission, as its signed token says (0.31.0). Set when
+        FIPSign recognised the token as a mandate of your project: granted, or denied by a check of the mandate.
+        None when it did not (``invalid_signature``) and when there was no answer from it.
     actionMatched, budgetRemaining, expiresInSeconds : set when granted.
         budgetRemaining is None when the mandate has no budget limit.
     authorizationSeq : int | None
@@ -964,6 +968,9 @@ class MandateVerifyResult:
     actionMaxCalls:        Optional[int]           = None
     code:                  Optional[str]           = None
     agentSignatureVerified: Optional[bool]         = None   # only when granted
+    mandateId:             Optional[str]           = None
+    agentId:               Optional[str]           = None
+    issuedBy:              Optional[str]           = None
 
 
 @dataclass

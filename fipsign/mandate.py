@@ -324,6 +324,9 @@ def _parse_verify_response(
             actionCalls=data.get("actionCalls"),
             actionMaxCalls=data.get("actionMaxCalls"),
             agentSignatureVerified=data.get("agentSignatureVerified"),
+            mandateId=data.get("mandateId"),
+            agentId=data.get("agentId"),
+            issuedBy=data.get("issuedBy"),
         )
 
     # Failures that never reach mandate-specific logic (invalid/missing
@@ -970,8 +973,8 @@ class MandateClient:
         ``idempotency_key``, one of the two. Once: asking again answers
         ``alreadyVoided=True`` and returns nothing more.
 
-        Needs a full-access API key, never the agent's. Free; the platform
-        tokens of the verify stay charged.
+        Needs a key with the "Executor" permissions or with full access, never the
+        agent's. Free; the platform tokens of the verify stay charged.
 
         Raises
         ------

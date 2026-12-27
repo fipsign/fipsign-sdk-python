@@ -158,6 +158,11 @@ def run_client(call):
     same(tag + "and reads what is left, the number and the replay",
          (r.replayed, r.authorizationSeq, r.budgetRemaining, r.actionBudgetRemaining, r.actionCallsRemaining),
          (True, 3, "7.5", "2", 1))
+
+    reply(403, {"success": False, "result": "denied", "reason": "budget_exhausted",
+                "mandateId": "mdt_1", "agentId": "payer", "issuedBy": "finance@acme.com"})
+    r = call("verify", TOKEN, "pay", 2)
+    same(tag + "says which mandate, agent and issuer", (r.mandateId, r.agentId, r.issuedBy), ("mdt_1", "payer", "finance@acme.com"))
     call("verify", TOKEN, "pay", 1)
     same(tag + "a verify without them sends what it always sent", last()[2], {"token": token, "action": "pay", "cost": 1})
 

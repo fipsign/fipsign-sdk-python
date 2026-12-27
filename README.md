@@ -96,13 +96,16 @@ check = pq.mandate.verify(
 check.budgetRemaining        # '487.5'
 check.actionCallsRemaining   # 19
 check.authorizationSeq       # what void() takes
+check.mandateId              # which mandate this was; also check.agentId and check.issuedBy (0.31.0)
 
-# The payment failed: give the budget and the call back (full-access key only).
-pq.mandate.void(m.id, idempotency_key="invoice-4821")
+# The payment failed: give the budget and the call back (an "Executor" or full-access key, never the agent's).
+pq.mandate.void(check.mandateId, idempotency_key="invoice-4821")
 
 # An agent was compromised, or somebody left: end all their mandates at once.
 pq.mandate.revoke_all(agent_id="payer", reason="key leaked")    # or issued_by=
 ```
+
+Three keys of the same project, one per job (the permissions are chosen in the dashboard when the key is created): **Full access** for the backend that issues and manages mandates, **Executor** for the service that does what the agent asks (`mandate.verify()`, `mandate.void()`, and the public keys that check receipts), and **Agent** for the agent itself (`mandate.verify()` only).
 
 Without `decimals` amounts are ints (`budget_total=100`, cost `1`). `narrow()` only ever lowers: `narrow(m.id, ["pay"])` or `narrow(m.id, budget_total="100", limits={"pay": {"maxPerCall": "10"}})`. `list()` and `list_all()` take `agent_id`, `issued_by` and `status` (`"active"`, `"suspended"`, `"revoked"` or `"expired"`): `list_all(status="active")` is what your agents can do right now. A mandate whose time is over reads as `status == "expired"`.
 
