@@ -234,6 +234,7 @@ def _verify_body(
     correlation_id: Optional[str] = None,
     resource: Optional[str] = None,
     idempotency_key: Optional[str] = None,
+    require_agent_signature: bool = False,
 ) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
     """
     The body of POST /mandate/verify, or (None, reason) when ``token``,
@@ -253,6 +254,9 @@ def _verify_body(
         if sig_d is None:
             return None, '"agent_signature" must be the PQToken returned by sign_agent_call()'
         body["agentSignature"] = sig_d
+    # Anything but False goes as it is: a value that is not a bool is refused, never taken as "not required".
+    if require_agent_signature is not None and require_agent_signature is not False:
+        body["requireAgentSignature"] = require_agent_signature
     if receipt is True:
         body["receipt"] = True
     if correlation_id is not None:
@@ -315,6 +319,7 @@ def _parse_verify_response(
             actionMaxTotalUnits=data.get("actionMaxTotalUnits"),
             actionCalls=data.get("actionCalls"),
             actionMaxCalls=data.get("actionMaxCalls"),
+            agentSignatureVerified=data.get("agentSignatureVerified"),
         )
 
     # Failures that never reach mandate-specific logic (invalid/missing
@@ -332,6 +337,17 @@ def _parse_verify_response(
         failure=failure,
         retry_after=wait,
     )
+
+
+def _confirmed(result: MandateVerifyResult, require_agent_signature: bool) -> MandateVerifyResult:
+    """A grant that had to check the agent's signature is only acted on when it says it did."""
+    if require_agent_signature and result.result == "granted" and result.agentSignatureVerified is not True:
+        return MandateVerifyResult(
+            result="denied",
+            reason="Granted without saying that the agent signature was checked: do not act on it. Check base_url",
+            failure="outcome_unknown",
+        )
+    return result
 
 
 def _parse_list_result(data: Dict[str, Any]) -> MandateListResult:
@@ -753,6 +769,7 @@ class MandateClient:
         correlation_id: Optional[str] = None,
         resource: Optional[str] = None,
         idempotency_key: Optional[str] = None,
+        require_agent_signature: bool = False,
     ) -> MandateVerifyResult:
         """
         Check whether ``action`` is authorized right now — signature,
@@ -799,6 +816,11 @@ class MandateClient:
             It is single-use — a granted call uses it up — so sign again for
             every call. Without it such a mandate is denied with
             ``agent_signature_required``.
+        require_agent_signature : bool, optional
+            ``True`` grants only if the agent proved that it holds the mandate's key. A mandate emitted without
+            ``agent_public_key`` asks for no signature, so nothing sent with it is checked: with this it is denied
+            (``mandate_has_no_agent_key``) and nothing is spent. For the service that runs the action. A granted
+            result also says ``agentSignatureVerified``.
         receipt : bool, optional
             ``True`` asks FIPSign for its signature over the event this call produced (``receipt`` of the result),
             granted or denied. Signing takes a little time, so it is off by default: ask for it on the calls you may
@@ -850,7 +872,8 @@ class MandateClient:
         >>> check = pq.mandate.verify(token, "send_reply", 1, agent_signature=sig)
         """
         body, problem = _verify_body(
-            token, action, cost, agent_signature, receipt, correlation_id, resource, idempotency_key
+            token, action, cost, agent_signature, receipt, correlation_id, resource, idempotency_key,
+            require_agent_signature,
         )
         if body is None:
             return MandateVerifyResult(result="denied", reason=problem, failure="rejected")
@@ -879,9 +902,9 @@ class MandateClient:
         # response — not an error to raise. _request() only forwards a
         # generic `error` field on failure, which this endpoint doesn't
         # use, so those fields would be lost if we let it raise.
-        return _parse_verify_response(
+        return _confirmed(_parse_verify_response(
             resp.status_code, data, parse_retry_after(resp.headers.get("Retry-After"))
-        )
+        ), require_agent_signature)
 
     # ── narrow() / suspend() / resume() / revoke() ──────────────────────────
 

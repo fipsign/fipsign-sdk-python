@@ -133,6 +133,18 @@ With `agent_signature`, repeat it with the same signature while it has not expir
 
 ---
 
+### Require the agent's signature
+
+A mandate emitted with `agent_public_key` is only granted to whoever holds the agent's private key. A mandate emitted **without** one is granted to anyone who holds the token, and a signature sent along is not checked. If your service must know it was the agent, say so:
+
+```python
+check = pq.mandate.verify(token, "pay", "12.5",
+                          agent_signature=signature,     # from sign_agent_call(), made by the agent
+                          require_agent_signature=True)
+```
+
+A mandate that asks for no signature is then denied with `mandate_has_no_agent_key` and nothing is spent, and a granted answer carries `agentSignatureVerified`. Set it in the service that runs the action, never from what the caller sends. Since 0.30.0.
+
 ## When verify() says no
 
 `verify()` never raises. When `valid` is `False`, `failure` says why:
@@ -153,6 +165,27 @@ if not verified.valid:
 ```
 
 `flask_middleware()` and `fastapi_middleware()` do this for you: 401 for a refused token, 503 (with `Retry-After` when known) for the rest.
+
+## Verify on your own server
+
+By default `verify()` is a call to FIPSign, which costs a token. With `local_verify=True` the token is checked on your machine with the project's public keys: no call and no cost per token. The answer is the same `VerifyResult`, and `flask_middleware()` / `fastapi_middleware()` work unchanged.
+
+```python
+pq = PQAuth(
+    "pqa_your_api_key",            # a "Verify only" key is enough for a server that only checks tokens
+    local_verify=True,
+    project_id="proj_your_project_id",
+    check_revocations=True,        # refuse what was revoked with revoke() and revoke_subject()
+)
+pq.preload_public_key()            # optional: load keys and list at start-up
+```
+
+- The public keys are renewed every 5 minutes and are never used more than 1 hour after the last successful fetch.
+- With `check_revocations=True` the SDK keeps your project's revocation list and renews it every minute (free): a revocation takes effect within about a minute, and at once for what this client revokes. **Without it, a revoked token keeps passing until it expires.**
+- If the list cannot be renewed, the one you have is used for up to 1 hour (`max_revocation_age_seconds`); after that `verify()` answers `failure="unavailable"`.
+- Keep one client for the whole process: the keys and the list live in it. A program that starts for each request loads them every time.
+- Mandates are never checked this way: `mandate.verify()` always asks FIPSign.
+- Available since 0.30.0, also in `AsyncPQAuth`.
 
 ## Tokens as JWTs
 
@@ -183,7 +216,7 @@ checked = jwt.JWT(jwt=token, key=keys, algs=["ML-DSA-65"],
 claims = json.loads(checked.claims)
 ```
 
-Use your project's algorithm in `algs`. Whoever verifies this way does not learn about revoked tokens, and after an emergency rotation accepts the old ones until it refreshes its copy of the keys.
+Use your project's algorithm in `algs`. Whoever verifies this way does not learn about revoked tokens (the SDK does, with `check_revocations=True`), and after an emergency rotation accepts the old ones until it refreshes its copy of the keys.
 
 ---
 
@@ -327,7 +360,7 @@ pq.revoke_subject("user_123", "password changed")
 ```
 
 - Since 0.21.0. The key needs full access or the "Tokens" permissions.
-- Only `verify()` against the API knows. Whoever checks a JWT with the published keys keeps accepting those tokens until they expire.
+- `verify()` against the API knows, and so does `local_verify=True` with `check_revocations=True`. Without it, and whoever checks a JWT with the published keys, keeps accepting those tokens until they expire.
 - It revokes by the exact `sub`. zes proofs have their own (`zes:…`) and Mandates their own `mandate.revoke()`, so neither is touched.
 - Tokens now carry `_iatms`, the instant they were issued in milliseconds, set by FIPSign.
 

@@ -33,6 +33,7 @@ from .certificates import (
     _verify_x509_cert,
 )
 from .errors import PQAuthError
+from . import local
 from .utils import (
     checked_answer, canonicalize_for_signing, parse_retry_after, verify_failure_result, zes_hash,
     verify_success_result,
@@ -97,6 +98,7 @@ from .types import (
 from .types import Mandate as MandateState
 from .mandate import (
     _change_body,
+    _confirmed,
     _emit_body as _mandate_emit_body,
     _events_path,
     _export_path,
@@ -718,16 +720,18 @@ class AsyncMandate:
         correlation_id: Optional[str] = None,
         resource: Optional[str] = None,
         idempotency_key: Optional[str] = None,
+        require_agent_signature: bool = False,
     ) -> MandateVerifyResult:
         """
         Check authorization. Never raises. See MandateClient.verify() for
         the full explanation, including why this bypasses self._client._request().
         ``receipt=True`` asks for FIPSign's signature over the event of this call;
         ``correlation_id`` is your own id for it; ``resource`` says what it acts on; ``idempotency_key`` makes
-        repeating it safe.
+        repeating it safe; ``require_agent_signature`` grants only if the agent proved it holds the mandate's key.
         """
         body, problem = _mandate_verify_body(
-            token, action, cost, agent_signature, receipt, correlation_id, resource, idempotency_key
+            token, action, cost, agent_signature, receipt, correlation_id, resource, idempotency_key,
+            require_agent_signature,
         )
         if body is None:
             return MandateVerifyResult(result="denied", reason=problem, failure="rejected")
@@ -749,9 +753,9 @@ class AsyncMandate:
         except ValueError:
             data = None  # not JSON: _parse_verify_response() decides from the status alone
 
-        return _mandate_parse_verify_response(
+        return _confirmed(_mandate_parse_verify_response(
             resp.status_code, data, parse_retry_after(resp.headers.get("Retry-After"))
-        )
+        ), require_agent_signature)
 
     async def narrow(
         self,
@@ -1065,6 +1069,10 @@ class AsyncPQAuth:
         *,
         base_url: str  = DEFAULT_BASE_URL,
         timeout:  float = DEFAULT_TIMEOUT,
+        local_verify: bool = False,
+        project_id: Optional[str] = None,
+        check_revocations: bool = False,
+        max_revocation_age_seconds: int = local.DEFAULT_MAX_REVOCATION_AGE_SECONDS,
     ) -> None:
         if not api_key or not _API_KEY_RE.match(api_key):
             raise PQAuthError(
@@ -1072,6 +1080,13 @@ class AsyncPQAuth:
                 "characters. Get one at https://app.fipsign.dev",
                 "INVALID_API_KEY",
             )
+        local.check_options(local_verify, project_id, check_revocations, max_revocation_age_seconds)
+        self._local_verify = local_verify
+        self._project_id = project_id
+        self._check_revocations = check_revocations
+        self._max_revocation_age = max_revocation_age_seconds
+        self._keys = local.AsyncKeyCache()
+        self._revocations = local.AsyncRevocationCache()
         self._api_key  = api_key
         self._base_url = base_url.rstrip("/")
         self._timeout  = timeout
@@ -1215,6 +1230,8 @@ class AsyncPQAuth:
         except Exception as exc:
             # Not a token object at all: nothing to send, so nothing for FIPSign to refuse or fail on.
             return VerifyResult(valid=False, error=str(exc), failure="rejected")
+        if self._local_verify:
+            return await self._verify_local(body["token"])
         try:
             resp = await self._send("POST", "/verify", json=body)
             try:
@@ -1232,6 +1249,40 @@ class AsyncPQAuth:
         except Exception as exc:
             return VerifyResult(valid=False, error=str(exc), failure="unavailable")
 
+    async def _verify_local(self, token: Union[Dict[str, Any], str]) -> VerifyResult:
+        try:
+            keys = await self._keys.get(self._load_keys)
+            try:
+                payload = local.verify_locally(token, keys, self._project_id)
+            except local.BadSignature:
+                newer = await self._keys.newer_than(keys, self._load_keys)
+                if newer is None:
+                    raise
+                payload = local.verify_locally(token, newer, self._project_id)
+            if self._check_revocations:
+                revocations = await self._revocations.get(self._load_revocations, self._max_revocation_age)
+                if local.is_revoked(revocations, token, payload):
+                    return local.revoked_result()
+            return VerifyResult(valid=True, payload=payload)
+        except Exception as exc:
+            return local.failed_result(exc)
+
+    async def _get(self, path: str) -> Tuple[int, Any, Optional[str]]:
+        resp = await self._send("GET", path)
+        try:
+            data = resp.json()
+        except ValueError:
+            data = None
+        return resp.status_code, data, resp.headers.get("Retry-After")
+
+    async def _load_keys(self) -> "local.ProjectKeys":
+        return local.parse_keys(*await self._get("/public-key"))
+
+    async def _load_revocations(self, old: Optional["local.Revocations"]) -> "local.Revocations":
+        async def page(path: str) -> Dict[str, Any]:
+            return local.parse_revocation_page(*await self._get(path))
+        return await local.load_revocations_async(page, old)
+
     async def revoke(self, token: Union[PQToken, Dict[str, Any], str], reason: Optional[str] = None) -> RevokeResult:
         """
         Revoke a token immediately. Free — no token cost.
@@ -1243,7 +1294,10 @@ class AsyncPQAuth:
         body: Dict[str, Any] = {"token": token_value(token)}
         if reason is not None:
             body["reason"] = reason
-        data = await self._request("POST", "/revoke", json=body, carries=("message",))
+        try:
+            data = await self._request("POST", "/revoke", json=body, carries=("message",))
+        finally:
+            self._revocations.outdate()
         return RevokeResult(
             success   = data.get("success", False),
             message   = data.get("message", ""),
@@ -1266,7 +1320,10 @@ class AsyncPQAuth:
         body: Dict[str, Any] = {"sub": sub}
         if reason is not None:
             body["reason"] = reason
-        data = await self._request("POST", "/revoke-subject", json=body, carries=("revokedAt",))
+        try:
+            data = await self._request("POST", "/revoke-subject", json=body, carries=("revokedAt",))
+        finally:
+            self._revocations.outdate()
         return RevokeSubjectResult(
             success   = data.get("success", False),
             message   = data.get("message", ""),
@@ -1287,6 +1344,7 @@ class AsyncPQAuth:
                 freeLimit      = c["freeLimit"],
                 packRemaining  = c["packRemaining"],
                 totalRemaining = c["totalRemaining"],
+                lowBalanceThreshold = c.get("lowBalanceThreshold"),
             ),
             monthlyHistory = [
                 MonthlyEntry(
@@ -1313,7 +1371,12 @@ class AsyncPQAuth:
         )
 
     async def preload_public_key(self) -> str:
-        """Fetch and return the server's ML-DSA-65 public key (base64)."""
+        """Fetch and return the project's current public key (base64). See PQAuth.preload_public_key()."""
+        if self._local_verify:
+            keys = await self._keys.get(self._load_keys)
+            if self._check_revocations:
+                await self._revocations.get(self._load_revocations, self._max_revocation_age)
+            return keys.current
         try:
             resp = await self._http.get(f"{self._base_url}/public-key")
             resp.raise_for_status()

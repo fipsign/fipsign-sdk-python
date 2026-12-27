@@ -234,6 +234,7 @@ class UsageCurrent:
     freeLimit:      int
     packRemaining:  int
     totalRemaining: int
+    lowBalanceThreshold: Optional[int] = None   # the balance the account is warned at; set in the dashboard
 
 
 @dataclass
@@ -758,6 +759,7 @@ MandateDenyReason = Literal[
     "agent_signature_invalid",   # bad signature, wrong key, wrong algorithm, or lives too long
     "agent_signature_mismatch",  # valid signature, but for another mandate, action, cost or resource
     "agent_signature_replayed",  # this signature already authorized a call
+    "mandate_has_no_agent_key",  # require_agent_signature was set and the mandate asks for no signature
 ]
 
 # ML-DSA variants an agent key can use (proof of possession).
@@ -908,7 +910,7 @@ class MandateVerifyResult:
         "cost_over_limit", "action_calls_exhausted", "action_budget_exhausted",
         "authorization_voided", "agent_signature_required",
         "agent_signature_invalid", "agent_signature_mismatch",
-        "agent_signature_replayed" — or the real error text of a failure that
+        "agent_signature_replayed", "mandate_has_no_agent_key" — or the real error text of a failure that
         never reaches the mandate checks (an invalid API key, a rate limit, an
         exhausted token quota, a network error).
     actionMatched, budgetRemaining, expiresInSeconds : set when granted.
@@ -961,6 +963,7 @@ class MandateVerifyResult:
     actionCalls:           Optional[int]           = None
     actionMaxCalls:        Optional[int]           = None
     code:                  Optional[str]           = None
+    agentSignatureVerified: Optional[bool]         = None   # only when granted
 
 
 @dataclass

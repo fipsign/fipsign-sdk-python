@@ -15,6 +15,7 @@ import requests
 from requests.exceptions import ConnectionError, Timeout
 
 from .errors import PQAuthError
+from . import local
 from .utils import (
     checked_answer, parse_retry_after, sign_body, sign_meta, sign_usage, token_value, verify_failure_result,
     verify_success_result,
@@ -62,12 +63,29 @@ class PQAuth:
         Request timeout in seconds. Default: 10.
     session : requests.Session, optional
         Supply a custom requests Session (e.g. for custom TLS or proxies).
+    local_verify : bool, optional
+        ``True`` makes verify() check tokens on your machine, with the project's public keys, without an API call per
+        token. The keys are fetched from FIPSign, renewed every 5 minutes and never used more than 1 hour after the last
+        successful fetch. After a key rotation, tokens signed with the previous key keep verifying for as long as the
+        server accepts them. Needs ``project_id``. Default: False.
+    project_id : str, optional
+        Required with ``local_verify``: tokens of any other project are refused. From the dashboard, or
+        ``meta.projectId`` of a sign() result.
+    check_revocations : bool, optional
+        With ``local_verify``, also refuse the tokens revoked with revoke() and revoke_subject(). The project's
+        revocation list is fetched and renewed every minute (free), so a revocation takes effect within about a minute,
+        and at once for what this client revokes. Without it, a revoked token keeps passing until it expires.
+    max_revocation_age_seconds : int, optional
+        With ``check_revocations``: for how long the list is still used when it cannot be renewed. After that verify()
+        answers ``failure="unavailable"``. From 60; default 3600 (1 hour).
 
     Raises
     ------
     PQAuthError(code="INVALID_API_KEY")
         Raised immediately in the constructor if the key doesn't match
         ``pqa_`` + 64 lowercase hex characters.
+    PQAuthError(code="MISSING_PROJECT_ID")
+        If ``local_verify`` is set without ``project_id``.
 
     Examples
     --------
@@ -91,6 +109,10 @@ class PQAuth:
         base_url: str = DEFAULT_BASE_URL,
         timeout: float = DEFAULT_TIMEOUT,
         session: Optional[requests.Session] = None,
+        local_verify: bool = False,
+        project_id: Optional[str] = None,
+        check_revocations: bool = False,
+        max_revocation_age_seconds: int = local.DEFAULT_MAX_REVOCATION_AGE_SECONDS,
     ) -> None:
         if not api_key or not _API_KEY_RE.match(api_key):
             raise PQAuthError(
@@ -98,6 +120,13 @@ class PQAuth:
                 "characters. Get one at https://app.fipsign.dev",
                 "INVALID_API_KEY",
             )
+        local.check_options(local_verify, project_id, check_revocations, max_revocation_age_seconds)
+        self._local_verify = local_verify
+        self._project_id = project_id
+        self._check_revocations = check_revocations
+        self._max_revocation_age = max_revocation_age_seconds
+        self._keys = local.KeyCache()
+        self._revocations = local.RevocationCache()
         self._api_key = api_key
         self._base_url = base_url.rstrip("/")
         self._timeout = timeout
@@ -292,6 +321,8 @@ class PQAuth:
         except Exception as exc:
             # Not a token object at all: nothing to send, so nothing for FIPSign to refuse or fail on.
             return VerifyResult(valid=False, error=str(exc), failure="rejected")
+        if self._local_verify:
+            return self._verify_local(body["token"])
         try:
             resp = self._send("POST", "/verify", json=body)
             try:
@@ -308,6 +339,39 @@ class PQAuth:
             return VerifyResult(valid=False, error=exc.message, failure="unavailable")
         except Exception as exc:
             return VerifyResult(valid=False, error=str(exc), failure="unavailable")
+
+    def _verify_local(self, token: Union[Dict[str, Any], str]) -> VerifyResult:
+        try:
+            keys = self._keys.get(self._load_keys)
+            try:
+                payload = local.verify_locally(token, keys, self._project_id)
+            except local.BadSignature:
+                # The project may have rotated its keys since these were asked for.
+                newer = self._keys.newer_than(keys, self._load_keys)
+                if newer is None:
+                    raise
+                payload = local.verify_locally(token, newer, self._project_id)
+            if self._check_revocations:
+                revocations = self._revocations.get(self._load_revocations, self._max_revocation_age)
+                if local.is_revoked(revocations, token, payload):
+                    return local.revoked_result()
+            return VerifyResult(valid=True, payload=payload)
+        except Exception as exc:
+            return local.failed_result(exc)
+
+    def _get(self, path: str) -> Tuple[int, Any, Optional[str]]:
+        resp = self._send("GET", path)
+        try:
+            data = resp.json()
+        except ValueError:
+            data = None
+        return resp.status_code, data, resp.headers.get("Retry-After")
+
+    def _load_keys(self) -> "local.ProjectKeys":
+        return local.parse_keys(*self._get("/public-key"))
+
+    def _load_revocations(self, old: Optional["local.Revocations"]) -> "local.Revocations":
+        return local.load_revocations(lambda path: local.parse_revocation_page(*self._get(path)), old)
 
     # ── revoke() ──────────────────────────────────────────────────────────────
 
@@ -349,7 +413,10 @@ class PQAuth:
         if reason is not None:
             body["reason"] = reason
 
-        data = self._request("POST", "/revoke", json=body, carries=("message",))
+        try:
+            data = self._request("POST", "/revoke", json=body, carries=("message",))
+        finally:
+            self._revocations.outdate()     # also when the answer was lost: it may have been done
         return RevokeResult(
             success=data.get("success", False),
             message=data.get("message", ""),
@@ -368,10 +435,10 @@ class PQAuth:
         password or a closed account. Tokens signed afterwards work as usual.
         Works for both forms, sign() and sign_jwt().
 
-        verify() against the API rejects the revoked tokens. Whoever verifies on
-        their own machine (the published keys of a JWT) does not learn about it
-        and keeps accepting them until they expire. Mandates have their own:
-        mandate.revoke().
+        verify() against the API rejects the revoked tokens, and so does local
+        verification with ``check_revocations=True``. Without it, and with the
+        published keys of a JWT, they keep being accepted until they expire.
+        Mandates have their own: mandate.revoke().
 
         Needs a key with full access or with the "Tokens" permissions.
 
@@ -399,7 +466,10 @@ class PQAuth:
         if reason is not None:
             body["reason"] = reason
 
-        data = self._request("POST", "/revoke-subject", json=body, carries=("revokedAt",))
+        try:
+            data = self._request("POST", "/revoke-subject", json=body, carries=("revokedAt",))
+        finally:
+            self._revocations.outdate()
         return RevokeSubjectResult(
             success=data.get("success", False),
             message=data.get("message", ""),
@@ -447,6 +517,7 @@ class PQAuth:
                 freeLimit=c["freeLimit"],
                 packRemaining=c["packRemaining"],
                 totalRemaining=c["totalRemaining"],
+                lowBalanceThreshold=c.get("lowBalanceThreshold"),
             ),
             monthlyHistory=[
                 MonthlyEntry(
@@ -476,11 +547,12 @@ class PQAuth:
 
     def preload_public_key(self) -> str:
         """
-        Fetch and return the server's ML-DSA-65 public key.
+        Fetch and return the project's current public key.
 
-        The FIPSign Python SDK performs all verification server-side, so this
-        method is provided for interoperability — e.g. if you want to verify
-        tokens locally in Python using a third-party ML-DSA-65 library.
+        With ``local_verify`` it also loads what verify() needs (and, with
+        ``check_revocations``, the revocation list), so that the first token does
+        not wait for it. Without it, the key is for verifying with a library of
+        your own.
 
         Returns
         -------
@@ -491,6 +563,11 @@ class PQAuth:
         --------
         >>> pub_key_b64 = pq.preload_public_key()
         """
+        if self._local_verify:
+            keys = self._keys.get(self._load_keys)
+            if self._check_revocations:
+                self._revocations.get(self._load_revocations, self._max_revocation_age)
+            return keys.current
         try:
             resp = self._session.get(
                 f"{self._base_url}/public-key",
