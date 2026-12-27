@@ -218,6 +218,9 @@ def requests_sections(label, pq):
     r = stubbed([EMIT_ANSWER()], lambda: m.emit(**EMIT, agent_public_key="AAAA"))
     check(p("emit with agent_public_key and no correlation_id: as before"),
           r.requests[0]["body"] == {**EMIT_BODY, "agentPublicKey": "AAAA"}, repr(r.requests))
+    r = stubbed([EMIT_ANSWER()], lambda: m.emit(**EMIT, bearer=True))
+    check(p("emit with bearer=True says so in the body"),
+          r.requests[0]["body"] == {**EMIT_BODY, "bearer": True}, repr(r.requests))
     r = stubbed([EMIT_ANSWER({"signed": "x"})], lambda: m.emit(**EMIT))
     check(p("emit: a receipt in the answer that cannot be read does not break emit (the mandate exists): receipt None"),
           r.err is None and r.out.mandate.id == "mdt_1" and r.out.receipt is None, repr(r.err))

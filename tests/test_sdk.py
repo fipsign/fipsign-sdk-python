@@ -1074,6 +1074,7 @@ def run() -> None:
             scope=["read_tickets", "send_reply"],
             budget_total=3,
             expires_in_seconds=3600,
+            bearer=True,
         )
         if not r.mandate.id:                 raise AssertionError("missing mandate.id")
         if not r.mandate.token.payload:      raise AssertionError("missing mandate.token.payload")
@@ -1584,7 +1585,7 @@ def run() -> None:
     stub.shutdown()
 
     try:
-        em = pq.mandate.emit(agent_id="failure_test", issued_by="test-sdk", scope=["read", "write"], budget_total=1, expires_in_seconds=600).mandate
+        em = pq.mandate.emit(agent_id="failure_test", issued_by="test-sdk", scope=["read", "write"], budget_total=1, expires_in_seconds=600, bearer=True).mandate
         steps = [("suspend", pq.mandate.suspend), ("resume", pq.mandate.resume), ("revoke", pq.mandate.revoke)]
         for name, fn in steps:
             r = fn(em.id)

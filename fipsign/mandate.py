@@ -34,6 +34,7 @@ result = pq.mandate.emit(
     scope=["sign", "verify", "read:crm"],
     budget_total=1000,
     expires_in_seconds=28800,
+    agent_public_key=agent_public_key,   # the agent's (generate_agent_key_pair()); or bearer=True
 )
 token = result.mandate.token  # give this to the agent — not stored server-side
 
@@ -161,6 +162,7 @@ def _emit_body(
     unit: Optional[str] = None,
     decimals: Optional[int] = None,
     limits: Optional[MandateLimits] = None,
+    bearer: bool = False,
 ) -> Dict[str, Any]:
     body: Dict[str, Any] = {
         "agentId": agent_id,
@@ -177,6 +179,8 @@ def _emit_body(
         body["limits"] = limits
     if agent_public_key is not None:
         body["agentPublicKey"] = agent_public_key
+    if bearer:
+        body["bearer"] = bearer
     if correlation_id is not None:
         body["correlationId"] = correlation_id
     return body
@@ -663,6 +667,7 @@ class MandateClient:
         unit: Optional[str] = None,
         decimals: Optional[int] = None,
         limits: Optional[MandateLimits] = None,
+        bearer: bool = False,
     ) -> MandateEmitResult:
         """
         Issue a new mandate. Token cost: see https://fipsign.dev/guide#cost02
@@ -689,11 +694,14 @@ class MandateClient:
             Mandate lifetime. Min 60 (1 minute), max 2_592_000 (30 days).
         agent_public_key : str, optional
             The agent's public key (``publicKey`` from
-            generate_agent_key_pair(), base64). With it the mandate is no longer
-            a pure bearer credential: every verify() must carry an
-            ``agent_signature`` made with the matching private key, which never
-            leaves the agent. Without it the mandate works as a bearer token,
-            exactly as before. It cannot be added to a mandate later.
+            generate_agent_key_pair(), base64). The mandate is bound to it: every
+            verify() must carry an ``agent_signature`` made with the matching
+            private key, which never leaves the agent. It cannot be added to a
+            mandate later. Give this or ``bearer=True``.
+        bearer : bool, optional
+            ``True`` asks for a bearer mandate: anyone holding the token and an API
+            key of the project can use it. Without it, ``agent_public_key`` is
+            required. Since 0.30.0.
         correlation_id : str, optional
             Your own id for this call (a ticket, a request id): 1 to 128 characters, no control characters. It is
             written inside the audit event, so the receipt covers it, and you can find the event with it
@@ -718,8 +726,9 @@ class MandateClient:
         Raises
         ------
         PQAuthError(code="API_ERROR", status=400)
-            If any field violates its limits, or ``agent_public_key`` is not
-            the base64 of an ML-DSA public key (1312, 1952 or 2592 bytes).
+            If any field violates its limits, ``agent_public_key`` is not the
+            base64 of an ML-DSA public key (1312, 1952 or 2592 bytes), or neither
+            it nor ``bearer=True`` is given, or both are.
 
         Examples
         --------
@@ -729,6 +738,7 @@ class MandateClient:
         ...     scope=["sign", "verify", "read:crm"],
         ...     budget_total=1000,
         ...     expires_in_seconds=28800,
+        ...     agent_public_key=kp.publicKey,      # from generate_agent_key_pair(), where the agent lives
         ... )
         >>> mandate_id = result.mandate.id
         >>> token = result.mandate.token  # give this to the agent
@@ -739,6 +749,7 @@ class MandateClient:
         ...     agent_id="payer", issued_by="finance@acme.com", scope=["pay"], budget_total="500",
         ...     expires_in_seconds=3600, unit="USDC", decimals=6,
         ...     limits={"pay": {"maxPerCall": "100", "maxCalls": 20}},
+        ...     bearer=True,                        # no agent key: whoever holds the token can use it
         ... )
         >>> pq.mandate.verify(result.mandate.token, "pay", "12.5", resource="invoice-4821", idempotency_key="invoice-4821")
 
@@ -751,7 +762,7 @@ class MandateClient:
         """
         body = _emit_body(
             agent_id, issued_by, scope, budget_total, expires_in_seconds, agent_public_key, correlation_id,
-            unit, decimals, limits,
+            unit, decimals, limits, bearer,
         )
         data = self._client._request("POST", "/mandate", json=body, carries=("mandate",))
         return _parse_emit_result(data)

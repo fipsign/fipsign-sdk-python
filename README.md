@@ -62,6 +62,7 @@ result = pq.mandate.emit(
     scope=["read:crm", "send_reply"],
     budget_total=1000,
     expires_in_seconds=28800,
+    bearer=True,            # no agent key: whoever holds the token can use it
 )
 
 check = pq.mandate.verify(result.mandate.token, "send_reply", 1)
@@ -69,7 +70,7 @@ if check.result != "granted":
     raise PermissionError(check.reason)
 ```
 
-To make a copied token useless on its own, emit the mandate with the agent's public key (`agent_public_key=`): the agent then signs every call with its private key (`generate_agent_key_pair()` and `sign_agent_call()`). Details in the [Mandate section of the guide](https://fipsign.dev/guide#py13).
+`emit()` takes either the agent's public key (`agent_public_key=`) or `bearer=True`. With the key, the agent signs every call with its private key (`generate_agent_key_pair()` and `sign_agent_call()`), so a copied token is useless on its own. Details in the [Mandate section of the guide](https://fipsign.dev/guide#py13).
 
 ### What a mandate can spend
 
@@ -84,6 +85,7 @@ m = pq.mandate.emit(
         "pay":   {"maxPerCall": "100", "maxTotal": "400", "maxCalls": 20},
         "email": {"cost": "0", "maxCalls": 50},   # fixed cost: the caller cannot choose it
     },
+    bearer=True,
 ).mandate
 
 check = pq.mandate.verify(
@@ -133,9 +135,11 @@ With `agent_signature`, repeat it with the same signature while it has not expir
 
 ---
 
-### Require the agent's signature
+### Who can use a mandate
 
-A mandate emitted with `agent_public_key` is only granted to whoever holds the agent's private key. A mandate emitted **without** one is granted to anyone who holds the token, and a signature sent along is not checked. If your service must know it was the agent, say so:
+`emit()` takes either `agent_public_key` or `bearer=True`; with neither, or both, it is refused and nothing is charged.
+
+With `agent_public_key` the mandate is only granted to whoever holds the agent's private key. With `bearer=True` it is granted to anyone who holds the token and an API key of your project, and a signature sent along is not checked. A service that must only act for an agent that proved who it is says so, whoever issued the mandate:
 
 ```python
 check = pq.mandate.verify(token, "pay", "12.5",
@@ -143,7 +147,9 @@ check = pq.mandate.verify(token, "pay", "12.5",
                           require_agent_signature=True)
 ```
 
-A mandate that asks for no signature is then denied with `mandate_has_no_agent_key` and nothing is spent, and a granted answer carries `agentSignatureVerified`. Set it in the service that runs the action, never from what the caller sends. Since 0.30.0.
+A bearer mandate is then denied with `mandate_has_no_agent_key` and nothing is spent, and a granted answer carries `agentSignatureVerified`. Set it in the service that runs the action, never from what the caller sends.
+
+**Changed with 0.30.0.** A mandate without `agent_public_key` has to say `bearer=True`. FIPSign itself requires it and earlier versions of this SDK cannot send it, so upgrade to issue a bearer mandate.
 
 ## When verify() says no
 

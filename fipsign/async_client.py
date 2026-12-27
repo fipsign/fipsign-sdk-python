@@ -700,11 +700,12 @@ class AsyncMandate:
         unit: Optional[str] = None,
         decimals: Optional[int] = None,
         limits: Optional[MandateLimits] = None,
+        bearer: bool = False,
     ) -> MandateEmitResult:
         """Issue a new mandate. See MandateClient.emit() for full docs."""
         body = _mandate_emit_body(
             agent_id, issued_by, scope, budget_total, expires_in_seconds, agent_public_key, correlation_id,
-            unit, decimals, limits,
+            unit, decimals, limits, bearer,
         )
         data = await self._client._request("POST", "/mandate", json=body, carries=("mandate",))
         return _mandate_parse_emit_result(data)

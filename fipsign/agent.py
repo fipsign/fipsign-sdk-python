@@ -1,11 +1,12 @@
 """
 Proof of possession for Mandate — the agent's side.
 
-A mandate is a bearer credential by default: whoever holds the token and an API
-key of your project can use it. Emit the mandate with the agent's PUBLIC key
-(``pq.mandate.emit(..., agent_public_key=...)``) and it stops being one: every
-``pq.mandate.verify()`` must then carry a signature made with the agent's
-PRIVATE key, which never leaves the agent.
+A mandate is bound to its agent: emit it with the agent's PUBLIC key
+(``pq.mandate.emit(..., agent_public_key=...)``) and every
+``pq.mandate.verify()`` must carry a signature made with the agent's PRIVATE
+key, which never leaves the agent. A bearer mandate, one that whoever holds the
+token and an API key of your project can use, has to be asked for
+(``bearer=True``).
 
 Who runs what
 -------------
