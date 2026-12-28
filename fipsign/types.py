@@ -231,6 +231,27 @@ class SealCheck:
 
 
 @dataclass
+class SealBatchResult(SealCreateResult):
+    """
+    Returned by seal.create_batch(): what create() returns, and ``batch``. Keep it, as JSON, next to the records: with
+    them, batch_proof() proves any single one later. Its ``secret`` is private: what you hand out is a proof.
+    """
+    batch:          Dict[str, Any]
+
+
+@dataclass
+class ProofCheck(SealCheck):
+    """
+    Returned by verify_proof(), verify_proof_offline() and seal.verify_proof(). Like SealCheck; ``reason`` can also be
+    ``"not_a_proof"``, and ``"document_changed"`` means that the record or its proof is not what was sealed. ``record``
+    (a str, or bytes), ``index`` and ``count`` are filled only when ``valid``.
+    """
+    record:         Union[str, bytes, None] = None
+    index:          Optional[int] = None
+    count:          Optional[int] = None
+
+
+@dataclass
 class SealSummary:
     sealId:         str
     hash:           str

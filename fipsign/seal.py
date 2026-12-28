@@ -16,15 +16,18 @@ import hashlib
 import json
 import os
 import re
+import secrets
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Union
 from urllib.parse import quote, urlencode
 
 import requests
 
+from .batch import BatchRecord, _batch_document, _batch_tree, _open_proof, _Opened
 from .errors import PQAuthError
 from .mandate_audit import _b64decode, public_key_fingerprint
 from .types import (
-    SealAnnulResult, SealCheck, SealCreateResult, SealGetResult, SealListResult, SealMeta, SealSummary, SignUsage,
+    ProofCheck, SealAnnulResult, SealBatchResult, SealCheck, SealCreateResult, SealGetResult, SealListResult, SealMeta,
+    SealSummary, SignUsage,
 )
 from .utils import parse_retry_after
 
@@ -198,7 +201,55 @@ def verify_seal_offline(
     return SealCheck(valid=True, **about)
 
 
+# ─── Proofs of one record of a batch (see batch.py) ───────────────────────────
+
+def _proof_check(check: SealCheck, opened: _Opened) -> ProofCheck:
+    given = {"record": opened.record, "index": opened.index, "count": opened.count} if check.valid else {}
+    return ProofCheck(**vars(check), **given)
+
+
+def _not_a_proof() -> ProofCheck:
+    return ProofCheck(valid=False, reason="not_a_proof", failure="rejected")
+
+
+def verify_proof(proof: Dict[str, Any], *, base_url: str = _DEFAULT_BASE_URL, timeout: float = 10) -> ProofCheck:
+    """
+    Ask FIPSign whether this proof is good: that the record it carries was sealed, and when. No API key and no tokens.
+    It does not raise for a proof that is not good or could not be checked: read ``valid`` and ``failure``.
+
+    Examples
+    --------
+    >>> check = verify_proof(json.loads(Path("reading-41.proof.json").read_text("utf-8")))
+    >>> if check.valid:
+    ...     print(check.record, check.sealedAt, check.projectId)
+    """
+    opened = _open_proof(proof)
+    if opened is None:
+        return _not_a_proof()
+    return _proof_check(verify_seal(opened.seal, opened.document, base_url=base_url, timeout=timeout), opened)
+
+
+def verify_proof_offline(proof: Dict[str, Any], *, pin_fingerprint: Union[str, List[str]]) -> ProofCheck:
+    """The same without asking FIPSign, with the limits of verify_seal_offline(): read there what it cannot see."""
+    opened = _open_proof(proof)
+    if opened is None:
+        return _not_a_proof()
+    return _proof_check(verify_seal_offline(opened.seal, opened.document, pin_fingerprint=pin_fingerprint), opened)
+
+
 # ─── What both clients share ──────────────────────────────────────────────────
+
+def _new_batch(records: Any) -> Dict[str, Any]:
+    """The batch of these records, still without its seal."""
+    if not isinstance(records, (list, tuple)) or not records:
+        raise PQAuthError("Pass the records to seal: a list with at least one", "INVALID_ARGUMENT")
+    secret = secrets.token_bytes(32)
+    root = _batch_tree(records, secret)[-1][0].hex()
+    return {"fipsignBatch": 1, "secret": secret.hex(), "count": len(records), "root": root}
+
+
+def _batched(made: SealCreateResult, batch: Dict[str, Any]) -> SealBatchResult:
+    return SealBatchResult(**vars(made), batch={**batch, "seal": made.seal})
 
 def _create_body(digest: str, reference: Optional[str]) -> Dict[str, Any]:
     return {"hash": digest} if reference is None else {"hash": digest, "reference": reference}
@@ -263,6 +314,21 @@ class Seal:
         body = _create_body(_document_hash(document, sha512), reference)
         return _created(self._client._request("POST", "/seal", json=body, carries=("seal", "sealId")))
 
+    def create_batch(self, records: List[BatchRecord], *, reference: Optional[str] = None) -> SealBatchResult:
+        """
+        Seal many records with one seal, at the price of one. Keep the records as they are and the ``batch`` that comes
+        back: with them, batch_proof() proves any single record later without showing the others.
+        """
+        batch = _new_batch(records)
+        return _batched(self.create(_batch_document(batch["count"], batch["root"]), reference=reference), batch)
+
+    def verify_proof(self, proof: Dict[str, Any]) -> ProofCheck:
+        """The same as verify_proof(), against the server of this client."""
+        opened = _open_proof(proof)
+        if opened is None:
+            return _not_a_proof()
+        return _proof_check(self.verify(opened.seal, opened.document), opened)
+
     def verify(self, seal: Dict[str, Any], document: Optional[Document] = None, *, sha512: Optional[str] = None) -> SealCheck:
         """The same as verify_seal(), against the server of this client."""
         digest = _document_hash(document, sha512)
@@ -307,6 +373,16 @@ class AsyncSeal:
     ) -> SealCreateResult:
         body = _create_body(await self._hash(document, sha512), reference)
         return _created(await self._client._request("POST", "/seal", json=body, carries=("seal", "sealId")))
+
+    async def create_batch(self, records: List[BatchRecord], *, reference: Optional[str] = None) -> SealBatchResult:
+        batch = await asyncio.get_running_loop().run_in_executor(None, _new_batch, records)
+        return _batched(await self.create(_batch_document(batch["count"], batch["root"]), reference=reference), batch)
+
+    async def verify_proof(self, proof: Dict[str, Any]) -> ProofCheck:
+        opened = _open_proof(proof)
+        if opened is None:
+            return _not_a_proof()
+        return _proof_check(await self.verify(opened.seal, opened.document), opened)
 
     async def verify(
         self, seal: Dict[str, Any], document: Optional[Document] = None, *, sha512: Optional[str] = None

@@ -442,6 +442,73 @@ else:
   person signed it, and the date comes from FIPSign's clock: it is not a qualified electronic signature or timestamp.
 - With `AsyncPQAuth` the same calls are awaited: `await pq.seal.create(…)`.
 
+## Seal many records with one seal
+
+For data that comes in quantity, such as meter readings or log lines: one seal covers the whole batch, at the price of one
+seal, and any single record can still be proved on its own, without showing the others.
+
+```python
+import json
+import os
+from pathlib import Path
+from fipsign import PQAuth, batch_proof
+
+pq = PQAuth(os.environ["FIPSIGN_API_KEY"])
+
+# Each record is a str or bytes. Keep them exactly as they are: a single changed character is another record.
+records = [line for line in Path("readings-10h.jsonl").read_text("utf-8").split("\n") if line]
+made = pq.seal.create_batch(records, reference="Readings, 28 December 2026, 10:00")
+Path("readings-10h.batch.json").write_text(json.dumps(made.batch), "utf-8")   # keep it next to the records
+
+# Months later, somebody disputes one reading
+proof = batch_proof(made.batch, records, 41)
+Path("reading-41.proof.json").write_text(json.dumps(proof), "utf-8")
+```
+
+Whoever receives the proof file drops it on [fipsign.dev/seal](https://fipsign.dev/seal), or checks it in code:
+
+```python
+from fipsign import verify_proof
+
+check = verify_proof(json.loads(Path("reading-41.proof.json").read_text("utf-8")))
+if check.valid:
+    print(check.record, "was sealed at", check.sealedAt, "by project", check.projectId)
+```
+
+- The `batch` carries a secret number that keeps the other records from being guessed. Hand out proofs, not the batch.
+- The proof carries the record, so there is no second file to send.
+- Annulling the seal of a batch annuls all its records.
+- `verify_proof_offline(proof, pin_fingerprint=…)` checks without FIPSign, with the same limits as `verify_seal_offline()`.
+- `AsyncPQAuth` has `await pq.seal.create_batch()` and `await pq.seal.verify_proof()`.
+- A proof stays under 10 KB, also in a batch of 100,000 records.
+
+## Check an update before installing it
+
+A seal also tells a device that a file it downloaded, such as new firmware, is the one you released. Create a project only
+for your releases, so that no key that lives on your servers or devices can seal software, and seal each version:
+
+```python
+pq.seal.create(Path("gateway-2.4.0.bin"), reference="gateway 2.4.0")   # the product, then the version
+```
+
+The device knows the ID of your release project, which product it is and when its installed version was sealed, and
+installs only if all of this holds:
+
+```python
+from fipsign import verify_seal
+
+check = verify_seal(seal, downloaded_bytes)
+install = (
+    check.valid                                            # unchanged, and not annulled
+    and check.projectId == RELEASE_PROJECT_ID              # sealed by you, not by another FIPSign account
+    and (check.reference or "").startswith("gateway ")     # made for this product, not for another of yours
+    and check.sealedAt > installed_sealed_at               # never back to an older version
+)
+```
+
+Annul the seal of a version you withdraw. A device that cannot reach FIPSign can use `verify_seal_offline()` with the
+fingerprint of the release project's key, but then it cannot see that a version was annulled.
+
 ## Webhooks
 
 FIPSign can tell your server what your own calls don't: an agent was refused, a mandate is running out of budget, a token or an API key was revoked, your balance is low. Add the address of your server in the [dashboard](https://app.fipsign.dev) and verify what arrives with the secret it shows:
