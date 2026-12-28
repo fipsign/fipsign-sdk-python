@@ -34,10 +34,9 @@ ships wheels with OpenSSL 4.0.0 which includes ML-DSA support.
     signature   = private_key.sign(message)
 
 **secretKey format note:** The ``secretKey`` returned by ``generate_key_pair()``
-is the 32-byte ML-DSA-65 seed — NOT the 4032-byte expanded key returned by
-the JS SDK's ``generateKeyPair()``. The formats are not interchangeable.
-If the device signs using the JS SDK, generate the key pair with
-``generateKeyPair()`` from the JS SDK instead.
+is the 32-byte ML-DSA-65 seed, the same as ``generateKeyPair()`` of the JS SDK
+returns from 0.39.0. A longer key made by the JS SDK 0.38.0 or earlier cannot be
+loaded here: that device signs with the JS SDK, or gets a new key and certificate.
 
 Note on offline cryptographic operations
 -----------------------------------------
@@ -133,18 +132,11 @@ def generate_key_pair(algorithm: str = "ML-DSA-65") -> KeyPairResult:
         .publicKey — base64(1952 bytes). Pass to ``pq.ca.issue()``.
                      Compatible with the FIPSign backend and the JS SDK.
         .secretKey — base64(32 bytes, seed form). Store securely on the device.
-                     **Not** the 4032-byte expanded key returned by the JS SDK.
 
     Notes
     -----
-    The ``secretKey`` is the 32-byte ML-DSA-65 seed, not the expanded key.
-    The JS SDK's ``generateKeyPair()`` returns a 4032-byte expanded key.
-    These formats are NOT interchangeable.
-
-    Use this function when the device runs Python. If the device runs
-    JavaScript (Node.js, browser, firmware), use ``generateKeyPair()``
-    from the JS SDK instead — the JS secretKey cannot be reconstructed
-    from the Python secretKey.
+    The ``secretKey`` is the 32-byte ML-DSA-65 seed, the same form the JS SDK
+    returns from 0.39.0: the device can run either SDK.
 
     To sign from Python using the returned secretKey::
 

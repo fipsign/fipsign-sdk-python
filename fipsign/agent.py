@@ -22,15 +22,14 @@ Each signature covers ONE call: this mandate, this action and this cost. It live
 30 seconds by default (60 at most) and a granted call uses it up, so the agent
 must sign again for every call.
 
-Key format — different from the JS SDK
---------------------------------------
-``secretKey`` is the 32-byte ML-DSA seed (base64), the only private-key form the
-Python ``cryptography`` package can load. The JS SDK's ``generateAgentKeyPair()``
-returns the full expanded key (2560 / 4032 / 4896 bytes) instead. The two secret
-keys are NOT interchangeable, so an agent must sign with the SDK that generated
-its key. The public key and the signature are identical in both SDKs: an agent
-that signs in Python can be verified by a service that runs the JS SDK, and the
-other way around.
+Key format
+----------
+``secretKey`` is the 32-byte ML-DSA seed (base64), the same in this SDK and in the
+JS SDK from 0.39.0: a key made with either one signs with either one. Until 0.38.0
+the JS SDK returned the whole key (2560 / 4032 / 4896 bytes), which the Python
+``cryptography`` package cannot load: an agent with one of those signs with the JS
+SDK, or gets a new key pair. The public key and the signature are identical in
+both SDKs.
 
 A seed does not say which ML-DSA variant it belongs to (all three are 32 bytes),
 so ``sign_agent_call()`` needs ``algorithm`` — pass the one that
@@ -61,8 +60,8 @@ _PRIVATE_KEY_CLASS = {
     "ML-DSA-87": "MLDSA87PrivateKey",
 }
 
-# Size of the expanded private key each variant has in the JS SDK — only used to
-# give a useful hint when someone passes a JS key here.
+# Size of the whole private key each variant has, the form the JS SDK returned until
+# 0.38.0 — only used to give a useful hint when someone passes one here.
 _EXPANDED_KEY_VARIANT = {2560: "ML-DSA-44", 4032: "ML-DSA-65", 4896: "ML-DSA-87"}
 
 # The backend trims the action with JavaScript's String.prototype.trim() before it
@@ -190,8 +189,8 @@ def sign_agent_call(
     PQAuthError(code="INVALID_ARGUMENT")
         Bad mandate, action, cost or lifetime.
     PQAuthError(code="INVALID_SECRET_KEY")
-        ``secret_key`` is not a base64 32-byte seed (a key from the JS SDK gets a
-        specific hint).
+        ``secret_key`` is not a base64 32-byte seed (a key from the JS SDK 0.38.0 or
+        earlier gets a specific hint).
     PQAuthError(code="UNSUPPORTED_ALGORITHM")
         ``algorithm`` is not one of the three ML-DSA variants.
 
@@ -249,8 +248,8 @@ def sign_agent_call(
         hint = ""
         if len(seed) in _EXPANDED_KEY_VARIANT:
             hint = (
-                f" This looks like an expanded {_EXPANDED_KEY_VARIANT[len(seed)]} key from the JS SDK, "
-                "which Python cannot load: use the secretKey returned by generate_agent_key_pair()."
+                f" This looks like an {_EXPANDED_KEY_VARIANT[len(seed)]} key made by the JS SDK 0.38.0 or earlier, "
+                "which Python cannot load: make a new key pair with generate_agent_key_pair()."
             )
         raise PQAuthError(
             f'"secret_key" must be the base64 of a 32-byte seed (got {len(seed)} bytes).{hint}',

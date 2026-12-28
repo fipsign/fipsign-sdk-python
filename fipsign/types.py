@@ -781,9 +781,7 @@ class KeyPairResult:
     secretKey : str
         Base64-encoded ML-DSA-65 key seed (32 bytes decoded).
 
-        **Important:** This is the 32-byte seed form, NOT the 4032-byte
-        expanded key returned by the JS SDK's generateKeyPair().
-        The formats are not interchangeable.
+        The same form generateKeyPair() of the JS SDK returns from 0.39.0.
 
         To sign from Python using this secretKey::
 
@@ -794,10 +792,6 @@ class KeyPairResult:
                 base64.b64decode(secret_key)
             )
             signature = private_key.sign(message)
-
-        If the device signs using the JS SDK, generate the key pair with
-        generateKeyPair() from the JS SDK instead — the JS secretKey (4032 bytes)
-        is not compatible with the Python secretKey (32-byte seed).
     """
     publicKey: str  # base64(1952 bytes)
     secretKey: str  # base64(32 bytes — seed form, see docstring)
@@ -882,7 +876,7 @@ class AgentKeyPairResult:
         65 / 87). Pass it to mandate.emit(agent_public_key=...).
     secretKey : str
         Base64 of the 32-byte seed. Keep it on the agent; never send it anywhere.
-        Not interchangeable with the JS SDK's (expanded) secret key.
+        The same form the JS SDK returns from 0.39.0.
     algorithm : str
         The ML-DSA variant of the pair. Store it next to secretKey: a seed does
         not say which variant it belongs to, and sign_agent_call() needs it.

@@ -424,8 +424,8 @@ def sign_challenge(
         raise PQAuthError("secret_key is not valid base64", "INVALID_SECRET_KEY") from None
     if len(key) == found.expanded:
         raise PQAuthError(
-            f"This is the expanded private key of the JavaScript SDK ({found.expanded} bytes). Python signs with the "
-            "32-byte seed: make the device keys with generate_key_pair() of this SDK, or sign with the JavaScript SDK.",
+            f"This is a private key made by the JavaScript SDK 0.38.0 or earlier ({found.expanded} bytes). Python signs "
+            "with the 32-byte seed: make new device keys with generate_key_pair(), or sign with the JavaScript SDK.",
             "INVALID_SECRET_KEY",
         )
     if len(key) != 32:

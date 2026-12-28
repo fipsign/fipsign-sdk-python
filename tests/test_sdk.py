@@ -162,7 +162,7 @@ def run() -> None:
         if not r.token.payload:               raise AssertionError("missing token.payload")
         if not r.token.signature:             raise AssertionError("missing token.signature")
         if r.token.algorithm not in ("ML-DSA-44", "ML-DSA-65", "ML-DSA-87"):  raise AssertionError(f"wrong algorithm: {r.token.algorithm}")
-        if r.meta.tokenCost != 1:             raise AssertionError(f"tokenCost is {r.meta.tokenCost}, expected 1")
+        if r.meta.tokenCost != 2:             raise AssertionError(f"tokenCost is {r.meta.tokenCost}, expected 2")
         if r.meta.source not in ("free", "pack", "free+pack"):
             raise AssertionError(f"unexpected source: {r.meta.source}")
         if not r.meta.projectId:              raise AssertionError("missing meta.projectId")
@@ -462,11 +462,11 @@ def run() -> None:
         if len(seed_bytes) != 32:
             raise AssertionError(
                 f"secretKey decoded to {len(seed_bytes)} bytes, expected 32 (seed form). "
-                f"Note: this is intentionally different from the JS SDK's 4032-byte expanded key."
+                f"The JS SDK returns the same form from 0.39.0."
             )
 
         log("publicKey bytes",  f"{len(pub_bytes)} ✓ (ML-DSA-65 raw public key)")
-        log("secretKey bytes",  f"{len(seed_bytes)} ✓ (seed form — not the 4032-byte expanded key)")
+        log("secretKey bytes",  f"{len(seed_bytes)} ✓ (seed form)")
         log("publicKey b64",    kp.publicKey[:24] + "...")
         log("secretKey b64",    kp.secretKey[:24] + "...")
 
@@ -635,22 +635,22 @@ def run() -> None:
     except Exception as err:
         fail_test("ca.issue() rejects expires_in_seconds < 60", err)
 
-    # 14.3 ca.issue() — expires_in_seconds above maximum (> 5 years)
+    # 14.3 ca.issue() — expires_in_seconds above maximum (> 10 years)
     try:
         pq.ca.issue(
             subject="device-expire-max-test",
             public_key=device_public_key,
-            expires_in_seconds=200_000_000,
+            expires_in_seconds=400_000_000,
         )
-        fail_test("ca.issue() rejects expires_in_seconds > 5 years", "should have raised")
+        fail_test("ca.issue() rejects expires_in_seconds > 10 years", "should have raised")
     except PQAuthError as err:
         if err.code == "API_ERROR" and err.status == 400:
-            log("expires_in_seconds", "200_000_000 → rejected")
-            pass_test("ca.issue() — raises API_ERROR(400) when expires_in_seconds > 5 years")
+            log("expires_in_seconds", "400_000_000 → rejected")
+            pass_test("ca.issue() — raises API_ERROR(400) when expires_in_seconds > 10 years")
         else:
-            fail_test("ca.issue() rejects expires_in_seconds > 5 years", err)
+            fail_test("ca.issue() rejects expires_in_seconds > 10 years", err)
     except Exception as err:
-        fail_test("ca.issue() rejects expires_in_seconds > 5 years", err)
+        fail_test("ca.issue() rejects expires_in_seconds > 10 years", err)
 
     # 14.4 ca.verify_cert() — offline verification (PQCert only)
     ROOT_CERT_JSON_STR = os.environ.get("FIPSIGN_ROOT_CERT_JSON")

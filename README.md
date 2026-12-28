@@ -329,7 +329,7 @@ print(who.subject, who.certId)                        # door-17
 - **`challenge`** is yours to keep: make a new one for each attempt, expire it after a short time and never accept it twice. Without that, a copied answer works again.
 - **`audience`** is the name of your service. It stops another service from passing on to you the answer a device gave to it.
 - **Revocation** is checked against the signed list of the CA that issued the certificate. The SDK downloads it and keeps it for 5 minutes, so a revocation takes effect within that time. If the list cannot be obtained, or is older than `max_crl_age_seconds` (one hour by default), the answer is a refusal. Without a connection, pass the list you downloaded as `crl`.
-- `sign_challenge()` and the certificate check work offline, with PQCert and X.509 certificates, ML-DSA-65 and ML-DSA-87, and between the Python and JavaScript SDKs. `sign_challenge()` signs with the 32-byte seed that `generate_key_pair()` returns; a device with the longer key of the JavaScript SDK signs with that SDK.
+- `sign_challenge()` and the certificate check work offline, with PQCert and X.509 certificates, ML-DSA-65 and ML-DSA-87, and between the Python and JavaScript SDKs. `sign_challenge()` signs with the 32-byte seed that `generate_key_pair()` returns; The JavaScript SDK returns the same seed from 0.39.0; a device with the longer key of an earlier version signs with that SDK.
 - With `AsyncPQAuth`, `await pq.ca.authenticate(...)` and `await pq.ca.get_root()`.
 
 `ca.verify_cert()` and `ca.verify_x509_cert()` check the certificate only: they also say who it belongs to (`subject`, `certId`), but a certificate is public, so it does not prove who is sending it.
