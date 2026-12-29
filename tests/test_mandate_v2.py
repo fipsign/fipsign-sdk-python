@@ -258,6 +258,28 @@ def run_agent_signature():
         exc = error_of(lambda bad=bad: signed(**bad))
         check("refuses %r" % (bad,), exc is not None and exc.code == "INVALID_ARGUMENT", repr(exc))
 
+    # The mandate token says which variant the key of its agent is.
+    def token_saying(**claims):
+        payload = base64.b64encode(json.dumps({"sub": "mdt_1", "_mandate": True, **claims}).encode()).decode()
+        return PQToken(payload=payload, signature="AA==", algorithm="ML-DSA-65", issuedAt=1)
+
+    def outcome(mandate, secret_key, **kwargs):
+        exc = error_of(lambda: sign_agent_call(mandate, "pay", 1, secret_key, **kwargs))
+        return "signed" if exc is None else exc.code
+
+    for algorithm in ("ML-DSA-44", "ML-DSA-65", "ML-DSA-87"):
+        keys = generate_agent_key_pair(algorithm)
+        token = token_saying(agentKeyAlgorithm=algorithm)
+        same(algorithm + ": signs with the token and the key alone",
+             sign_agent_call(token, "pay", 1, keys.secretKey).algorithm, algorithm)
+        same(algorithm + ": repeating the variant of the token is fine", outcome(token, keys.secretKey, algorithm=algorithm), "signed")
+        another = "ML-DSA-65" if algorithm == "ML-DSA-44" else "ML-DSA-44"
+        same(algorithm + ": a variant that is not the one of the token is refused",
+             outcome(token, keys.secretKey, algorithm=another), "INVALID_ARGUMENT")
+    keys = generate_agent_key_pair("ML-DSA-87")
+    same("a token that does not say it needs the algorithm", outcome(token_saying(), keys.secretKey), "INVALID_ARGUMENT")
+    same("and takes it", outcome(token_saying(), keys.secretKey, algorithm="ML-DSA-87"), "signed")
+
 
 def run_revocation():
     from cryptography.hazmat.primitives.asymmetric import mldsa

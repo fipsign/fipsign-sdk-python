@@ -882,7 +882,7 @@ class MandateClient:
 
         With proof of possession:
 
-        >>> sig = sign_agent_call(token, "send_reply", 1, kp.secretKey, algorithm=kp.algorithm)
+        >>> sig = sign_agent_call(token, "send_reply", 1, kp.secretKey)
         >>> check = pq.mandate.verify(token, "send_reply", 1, agent_signature=sig)
         """
         body, problem = _verify_body(

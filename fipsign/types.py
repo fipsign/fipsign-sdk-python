@@ -878,8 +878,8 @@ class AgentKeyPairResult:
         Base64 of the 32-byte seed. Keep it on the agent; never send it anywhere.
         The same form the JS SDK returns from 0.39.0.
     algorithm : str
-        The ML-DSA variant of the pair. Store it next to secretKey: a seed does
-        not say which variant it belongs to, and sign_agent_call() needs it.
+        The ML-DSA variant of the pair. sign_agent_call() reads it from the mandate
+        token; you only pass it when you sign with the mandate id.
     """
     publicKey: str
     secretKey: str

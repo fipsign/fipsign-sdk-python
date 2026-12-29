@@ -1303,7 +1303,7 @@ def run() -> None:
     # 17.3 sign_agent_call() + verify() — granted
     try:
         if not pop_id: raise AssertionError("skipped")
-        sig = sign_agent_call(pop_token, "read_tickets", 1, agent_kp.secretKey, algorithm=agent_kp.algorithm)
+        sig = sign_agent_call(pop_token, "read_tickets", 1, agent_kp.secretKey)
         v = pq.mandate.verify(pop_token, "read_tickets", 1, agent_signature=sig)
         if v.result != "granted": raise AssertionError(f'result is "{v.result}", expected "granted" (reason: {v.reason})')
         if v.budgetRemaining != 4: raise AssertionError(f"budgetRemaining is {v.budgetRemaining}, expected 4")
@@ -1345,10 +1345,10 @@ def run() -> None:
     try:
         if not pop_id: raise AssertionError("skipped")
         try:
-            sign_agent_call(pop_token, "read_tickets", 1, agent_kp.secretKey)  # algorithm is required
-            raise AssertionError("sign_agent_call() without algorithm should raise TypeError")
-        except TypeError:
-            pass
+            sign_agent_call(pop_id, "read_tickets", 1, agent_kp.secretKey)  # an id does not say the variant
+            raise AssertionError("sign_agent_call() with the id and no algorithm should be rejected")
+        except PQAuthError as err:
+            if err.code != "INVALID_ARGUMENT": raise AssertionError(f"code is {err.code}, expected INVALID_ARGUMENT")
         try:
             sign_agent_call(pop_token, "read_tickets", 1, "AAAA", algorithm="ML-DSA-65")
             raise AssertionError("a 3-byte secret_key should be rejected")
@@ -1398,7 +1398,7 @@ def run() -> None:
                 expires_in_seconds=3600,
                 agent_public_key=kp.publicKey,
             )
-            sig = sign_agent_call(r.mandate.token, "read_tickets", 1, kp.secretKey, algorithm=kp.algorithm)
+            sig = sign_agent_call(r.mandate.token, "read_tickets", 1, kp.secretKey)
             v = pq.mandate.verify(r.mandate.token, "read_tickets", 2, agent_signature=sig)
             if v.result != "denied" or v.reason != "agent_signature_mismatch":
                 raise AssertionError(f"expected denied/agent_signature_mismatch (the signature itself must verify), got {v.result}/{v.reason}")

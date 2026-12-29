@@ -25,16 +25,13 @@ must sign again for every call.
 Key format
 ----------
 ``secretKey`` is the 32-byte ML-DSA seed (base64), the same in this SDK and in the
-JS SDK from 0.39.0: a key made with either one signs with either one. Until 0.38.0
-the JS SDK returned the whole key (2560 / 4032 / 4896 bytes), which the Python
-``cryptography`` package cannot load: an agent with one of those signs with the JS
-SDK, or gets a new key pair. The public key and the signature are identical in
-both SDKs.
+JS SDK: a key made with either one signs with either one. The public key and the
+signature are identical in both SDKs.
 
-A seed does not say which ML-DSA variant it belongs to (all three are 32 bytes),
-so ``sign_agent_call()`` needs ``algorithm`` — pass the one that
-``generate_agent_key_pair()`` returned. Signing with the wrong one is not caught
-locally: the backend just answers ``agent_signature_invalid``.
+A seed does not say which ML-DSA variant it belongs to (all three are 32 bytes).
+The mandate token does: it names the variant of the key of its agent, and
+``sign_agent_call()`` reads it there. ``algorithm`` is only needed when you give it
+the mandate id instead of the token.
 
 Requires ``cryptography >= 48.0.0`` (already a dependency of this package).
 """
@@ -121,8 +118,8 @@ def generate_agent_key_pair(algorithm: str = "ML-DSA-65") -> AgentKeyPairResult:
         .publicKey — base64 of the raw public key (1312 / 1952 / 2592 bytes).
                      Pass it to ``pq.mandate.emit(agent_public_key=...)``.
         .secretKey — base64 of the 32-byte seed. Keep it on the agent.
-        .algorithm — the variant. Store it next to ``secretKey``:
-                     ``sign_agent_call()`` needs it.
+        .algorithm — the variant. ``sign_agent_call()`` reads it from the mandate
+                     token; you only pass it when you sign with the mandate id.
 
     Examples
     --------
@@ -143,7 +140,7 @@ def sign_agent_call(
     cost: Union[int, str],
     secret_key: str,
     *,
-    algorithm: str,
+    algorithm: Optional[str] = None,
     expires_in_seconds: int = _DEFAULT_SIGNATURE_LIFETIME_SECONDS,
     resource: Optional[str] = None,
 ) -> PQToken:
@@ -162,7 +159,8 @@ def sign_agent_call(
     Parameters
     ----------
     mandate : PQToken | str
-        The mandate token, or just the mandate id (``mdt_...``).
+        The mandate token (recommended: the id and the variant of the agent's key are
+        read from it), or just the mandate id (``mdt_...``), which needs ``algorithm``.
     action : str
         Exactly the action you will send to verify().
     cost : int | str
@@ -170,9 +168,10 @@ def sign_agent_call(
         or a decimal string such as "12.5" for a mandate with decimals.
     secret_key : str
         ``secretKey`` from generate_agent_key_pair() (base64 of the 32-byte seed).
-    algorithm : str
-        Required. The ``algorithm`` that generate_agent_key_pair() returned for
-        this key. A seed does not reveal its variant, so it cannot be detected.
+    algorithm : str, optional
+        The variant of the key. Not needed when ``mandate`` is the token. With only
+        the mandate id, pass the ``algorithm`` that generate_agent_key_pair()
+        returned. One that does not match the token fails with INVALID_ARGUMENT.
     expires_in_seconds : int
         How long the signature can be presented. Default 30, between 1 and 60.
         Keep it short: it is a one-call credential.
@@ -196,15 +195,16 @@ def sign_agent_call(
 
     Examples
     --------
-    >>> sig = sign_agent_call(mandate_token, "send_reply", 1, kp.secretKey,
-    ...                       algorithm=kp.algorithm)
+    >>> sig = sign_agent_call(mandate_token, "send_reply", 1, kp.secretKey)
     >>> check = pq.mandate.verify(mandate_token, "send_reply", 1, agent_signature=sig)
     """
     # mandate id ------------------------------------------------------------
+    recorded = None  # the variant of the agent's key, when the token says it
     if isinstance(mandate, PQToken):
         try:
             decoded = json.loads(base64.b64decode(mandate.payload, validate=True).decode("utf-8"))
             mandate_id = decoded["sub"]
+            recorded = decoded.get("agentKeyAlgorithm")
         except Exception:
             raise PQAuthError('"mandate" is not a valid Mandate token', "INVALID_ARGUMENT")
     else:
@@ -237,6 +237,21 @@ def sign_agent_call(
         )
 
     # key -------------------------------------------------------------------
+    if algorithm is not None:
+        _private_key_class(algorithm)  # an unknown name fails with UNSUPPORTED_ALGORITHM
+    if recorded is not None and algorithm is not None and algorithm != recorded:
+        raise PQAuthError(
+            f'"algorithm" is {algorithm} but this mandate was issued for an {recorded} agent key. Leave "algorithm" out',
+            "INVALID_ARGUMENT",
+        )
+    if algorithm is None:
+        algorithm = recorded
+    if algorithm is None:
+        raise PQAuthError(
+            '"algorithm" is required here: pass the mandate token instead of its id, or the algorithm that '
+            "generate_agent_key_pair() returned with the key",
+            "INVALID_ARGUMENT",
+        )
     key_class = _private_key_class(algorithm)
     if not isinstance(secret_key, str) or secret_key == "":
         raise PQAuthError('"secret_key" is required', "INVALID_SECRET_KEY")
