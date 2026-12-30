@@ -4,7 +4,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![NIST FIPS 204](https://img.shields.io/badge/NIST-FIPS%20204-blue)](https://csrc.nist.gov/pubs/fips/204/final)
 
-Post-quantum signing SDK for Python. Signs and verifies any payload using **ML-DSA-65** (NIST FIPS 204) — resistant to Shor's algorithm, standardized by NIST in August 2024.
+Post-quantum signing SDK for Python. Signs and verifies any payload with **ML-DSA** (NIST FIPS 204) — ML-DSA-44, 65 (the default) or 87, chosen per project — resistant to Shor's algorithm, standardized by NIST in August 2024.
 
 **Not just for auth.** Sign users, orders, documents, devices, AI agents, events — any entity that needs a tamper-proof, quantum-resistant signature.
 
@@ -533,9 +533,9 @@ def webhook():
 - The signature follows [Standard Webhooks](https://www.standardwebhooks.com), so its libraries verify it too.
 - **Upgrading from 0.23.0 or older:** `verify_webhook_signature()` is gone, and so are the `token.signed`, `token.rejected` and `limit.*` events.
 
-## Why ML-DSA-65?
+## Why ML-DSA?
 
-JWT with RS256/ES256 and standard OAuth tokens rely on ECDSA or RSA — both breakable by Shor's algorithm on a sufficiently powerful quantum computer. ML-DSA-65 is based on lattice problems (Module-LWE / Module-SIS) with no known quantum speedup. Standardized by NIST in August 2024 as FIPS 204.
+JWT with RS256/ES256 and standard OAuth tokens rely on ECDSA or RSA — both breakable by Shor's algorithm on a sufficiently powerful quantum computer. ML-DSA is based on lattice problems (Module-LWE / Module-SIS) with no known quantum speedup. Standardized by NIST in August 2024 as FIPS 204. Each project chooses its level — ML-DSA-44, 65 (the default) or 87 — trading signature size for security margin.
 
 ---
 

@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "fipsign-sdk"
 version = "0.34.0"
-description = "Post-quantum signing SDK for Python — ML-DSA-65 (NIST FIPS 204)"
+description = "Post-quantum signing SDK for Python — ML-DSA-44/65/87 (NIST FIPS 204)"
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.9"
