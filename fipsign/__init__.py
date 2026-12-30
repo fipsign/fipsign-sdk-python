@@ -92,11 +92,10 @@ from .types import (
 )
 
 if TYPE_CHECKING:
-    # Solo se importa para type checkers estaticos (mypy, autocompletado).
-    # En runtime, AsyncPQAuth se importa de forma perezosa via __getattr__
-    # mas abajo, para que `import fipsign` / `from fipsign import PQAuth`
-    # funcionen sin httpx instalado -- httpx solo hace falta si de verdad
-    # se usa AsyncPQAuth.
+    # Imported here only for static type checkers (mypy, autocompletion). At
+    # runtime AsyncPQAuth is imported lazily by __getattr__ below, so that
+    # `import fipsign` / `from fipsign import PQAuth` work without httpx:
+    # it is needed only when AsyncPQAuth is actually used.
     from .async_client import AsyncPQAuth
 
 __all__ = [
@@ -162,10 +161,9 @@ __all__ = [
 
 def __getattr__(name: str):
     """
-    Import perezoso a nivel de modulo (PEP 562). AsyncPQAuth exige httpx
-    (dependencia opcional -- pip install fipsign-sdk[async]); importarla
-    sin condicion aca rompia `import fipsign` para quien solo usa el
-    cliente sync y nunca instalo el extra [async].
+    Module-level lazy import (PEP 562). AsyncPQAuth needs httpx, an optional
+    dependency (pip install fipsign-sdk[async]); importing it unconditionally
+    would break `import fipsign` for those who only use the synchronous client.
     """
     if name == "AsyncPQAuth":
         from .async_client import AsyncPQAuth
@@ -177,4 +175,4 @@ try:
     from importlib.metadata import version as _version
     __version__ = _version("fipsign-sdk")
 except Exception:
-    __version__ = "0.34.0"  # fallback si el paquete no está instalado
+    __version__ = "0.34.0"  # fallback when the package is not installed

@@ -302,7 +302,7 @@ def run() -> None:
             r = pq.verify(revoked_token)
             if r.valid:  raise AssertionError("valid should be False for revoked token")
             if not r.error: raise AssertionError("missing error message")
-            # No verificamos el mensaje exacto — el contrato es valid=False
+            # The exact message is not checked: the contract is valid=False
             log("valid", str(r.valid))
             log("error", r.error)
             pass_test("verify() revoked token — returns valid=False with correct error")
@@ -1041,8 +1041,8 @@ def run() -> None:
         log("dataMatches (tampered data)", str(v_tampered.dataMatches))
         pass_test("zes.verify() — tampered data correctly reported as not matching")
 
-        # Misma data logica, distinto orden de keys — debe seguir coincidiendo
-        # (canonicalizacion recursiva y deterministica, independiente del orden).
+        # Same data with the keys in another order: it must still match
+        # (recursive, deterministic canonicalization).
         reordered = {"record_id": data["record_id"], "diagnosis": data["diagnosis"], "patient": data["patient"]}
         if not pq.zes.verify(r.token, reordered, r.salt).dataMatches:
             raise AssertionError("dataMatches is False for same data with reordered keys — canonicalization is not deterministic")
