@@ -563,8 +563,9 @@ class AsyncZes:
     -----
     pq = AsyncPQAuth("pqa_your_key")
 
-    result = await pq.zes.sign({"patient": "Jane Doe", "diagnosis": "confidential"})
-    check  = await pq.zes.verify(result.token, {"patient": "Jane Doe", "diagnosis": "confidential"}, result.salt)
+    order = {"id": "ord_881", "account": "000123456789", "amount": "1500"}
+    result = await pq.zes.sign(order)
+    check  = await pq.zes.verify(result.token, order, result.salt)
     if not check.valid or not check.dataMatches:
         raise PermissionError("invalid or tampered")
     """
@@ -601,7 +602,7 @@ class AsyncZes:
 
         Examples
         --------
-        >>> result = await pq.zes.sign({"patient": "Jane Doe", "diagnosis": "confidential"})
+        >>> result = await pq.zes.sign({"account": "000123456789", "amount": "1500"})
         """
         salt = zes_new_salt() if salted else None
         digest = zes_hash(data, salt)

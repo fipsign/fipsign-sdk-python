@@ -35,12 +35,13 @@ class Zes:
     -----
     pq = PQAuth("pqa_your_key")
 
-    result = pq.zes.sign({"patient": "Jane Doe", "diagnosis": "confidential"})
+    order = {"id": "ord_881", "account": "000123456789", "amount": "1500"}
+    result = pq.zes.sign(order)
     # result.token — pass to zes.verify() or revoke() like any token
     # result.salt  — store it with the data: verify() needs it
     # result.hash  — the 64-char hex digest that was signed
 
-    check = pq.zes.verify(result.token, {"patient": "Jane Doe", "diagnosis": "confidential"}, result.salt)
+    check = pq.zes.verify(result.token, order, result.salt)
     if not check.valid or not check.dataMatches:
         raise PermissionError("invalid or tampered")
     """
@@ -77,7 +78,7 @@ class Zes:
 
         Examples
         --------
-        >>> result = pq.zes.sign({"patient": "Jane Doe", "diagnosis": "confidential"})
+        >>> result = pq.zes.sign({"account": "000123456789", "amount": "1500"})
         """
         salt = zes_new_salt() if salted else None
         digest = zes_hash(data, salt)

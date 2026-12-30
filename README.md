@@ -378,19 +378,19 @@ pq.revoke_subject("user_123", "password changed")
 `zes.sign()` hashes your data on your machine and signs only the hash. The data never reaches the API.
 
 ```python
-record = {"patient": "Jane Doe", "diagnosis": "confidential"}
+order = {"id": "ord_881", "account": "000123456789", "amount": "1500"}
 
-result = pq.zes.sign(record)
-# Store result.token and result.salt next to the record.
+result = pq.zes.sign(order)
+# Send result.token and result.salt with the order to whoever has to check it.
 
-check = pq.zes.verify(result.token, record, result.salt)
+check = pq.zes.verify(result.token, order, result.salt)
 if not check.valid or not check.dataMatches:
     raise PermissionError("invalid or altered")
 ```
 
 - **The salt.** The hash is HMAC-SHA256 of the data, keyed with a random salt that is not in the token and is never sent to the API. Without it, whoever sees the token cannot find the data by trying guesses. Keep it as you keep the data: whoever needs to check the data needs the salt.
 - **What is hashed.** The data as JSON, keys sorted, with the same result as the JavaScript SDK. Values JSON cannot carry (`bytes`, `set`, `datetime`) raise `TypeError`. For a file, pass a hash of the file as a string.
-- **Lifetime.** A zes token is a normal token: it expires (1 hour by default, 24 hours at most) and can be revoked.
+- **Lifetime.** A zes token is a normal token: it expires (1 hour by default, 24 hours at most) and can be revoked. To prove later that a document has not changed, seal it with `seal.create()`.
 - **Not a login token.** Since 0.19.0, `flask_middleware()` and `fastapi_middleware()` answer 401 to a zes token: it is a proof about data, and whoever receives it to check that data must not get into your app with it. `verify()` does accept it, so if you check logins with `verify()` yourself, refuse a payload with `zes: True` or a `sub` starting with `zes:`.
 
 **Upgrading from 0.16.0 or older**
