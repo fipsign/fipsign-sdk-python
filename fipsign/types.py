@@ -1072,7 +1072,7 @@ class MandateVerifyResult:
 
 @dataclass
 class MandatePatchResult:
-    """Result of narrow()/suspend()/resume()/revoke(). Free — no token cost."""
+    """Result of narrow()/suspend()/resume()/revoke()."""
     id:        str
     status:    str  # MandateStatus
     scope:     Optional[List[str]] = None
@@ -1352,7 +1352,10 @@ class MandateEventsQueryResult:
 
 @dataclass
 class MandateExportHead:
-    """The live end of the chain, signed by FIPSign at the moment of the export. Only present while the mandate is alive."""
+    """
+    The end of the chain, signed by FIPSign: at the moment of the export while the mandate is alive (``source="live"``),
+    or when its log was closed, before the mandate was deleted (``source="final"``; its signed text says ``"final": true``).
+    """
     seq:               int
     hash:              str
     at:                int
@@ -1440,11 +1443,12 @@ class MandateExportCheck:
     sealedThrough : int
         Every event up to this seq is sealed by a verified checkpoint.
     headChecked : bool
-        The signed live head was there and matches the chain.
+        The signed head was there and matches the chain: nothing was missing when it was signed (``head.at``).
     complete : bool
-        The log starts at event 1, ends with a verified checkpoint that seals everything before it, and nothing follows.
-        A log that is ``valid`` but not ``complete`` has events at its end that only the signed head (or a receipt you
-        hold) protects.
+        The log starts at event 1, ends with a verified checkpoint that seals everything before it, and the signed head
+        says that nothing follows.
+    final : bool
+        That head was signed when FIPSign closed the log, after the mandate was over: nothing was added later.
     receiptsMatched : int
         How many of the ``receipts`` you passed are good and were found in the log as they say. 0 when you passed none.
     """
@@ -1460,4 +1464,5 @@ class MandateExportCheck:
     sealedThrough: int = 0
     headChecked:   bool = False
     complete:      bool = False
+    final:         bool = False
     receiptsMatched: int = 0

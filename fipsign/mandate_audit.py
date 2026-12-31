@@ -462,8 +462,9 @@ def _check_export(pages: Any, trust: _Trust, receipts: List[Any]) -> MandateExpo
         checkpoints += 1
         sealed_through = max(sealed_through, covers_seq)
 
-    # 3. the signed head of the live chain, as it was when the export was made
+    # 3. the signed head: the end of the chain, as it was when the export was made or when the log was closed
     head_checked = False
+    head_is_final = False
     head: Any = None
     for pg in reversed(items):
         if pg.get("head"):
@@ -481,19 +482,21 @@ def _check_export(pages: Any, trust: _Trust, receipts: List[Any]) -> MandateExpo
         elif statement is None:
             problems.append(f"head: {parse_error}")
         else:
-            if (
+            about = not (
                 not _same(statement.get("projectId"), project_id) or not _same(statement.get("mandateId"), mandate_id)
                 or not _same(statement.get("seq"), head.get("seq")) or not _same(statement.get("hash"), head.get("hash"))
                 or not _same(statement.get("at"), head.get("at"))
-            ):
+            )
+            if not about:
                 problems.append("head: the signed statement is not about this mandate and this head")
             at = by_seq.get(head_seq) if _is_int(head_seq) else None
             if at is None:
                 notes.append(f"the signed head is event {head.get('seq')}, which is not in this export")
             elif at["hash"] != head.get("hash"):
                 problems.append(f"head: the event {head.get('seq')} in the export is not the one FIPSign holds (the history was changed)")
-            else:
+            elif about:
                 head_checked = True
+                head_is_final = statement.get("final") is True
 
     last_seq = events[-1]["seq"] if events else 0
     last_is_checkpoint = bool(events) and events[-1]["type"] == "checkpoint"
@@ -502,17 +505,25 @@ def _check_export(pages: Any, trust: _Trust, receipts: List[Any]) -> MandateExpo
     # The last page says there is nothing after it, but the signed head is further on: the end of the chain was cut off.
     if head is not None and last_page_is_last and _is_int(head_seq) and head_seq > last_seq:
         problems.append(f"head: FIPSign holds events up to {head_seq}, the export ends at {last_seq}: events are missing at the end")
+    # Where the log ends is proven only by the signed head. Without it what was passed can be right and still not be all.
+    if not last_page_is_last:
+        notes.append(f"these are not all the pages: the log goes on after event {last_seq}")
+    elif head is None:
+        notes.append(f"there is no signed head: nothing proves that the log ends at event {last_seq}")
     # 4. the receipts the caller kept
     compared_problems, compared_notes, matched = _compare_receipts(
         receipts, trust.trusted, project_id, mandate_id, events, by_seq, last_page_is_last
     )
     problems.extend(compared_problems)
     notes.extend(compared_notes)
+    # Only something signed can say that nothing follows: nextAfter is not.
+    ends_at_head = head_checked and _same(head_seq, last_seq) and last_page_is_last
     return MandateExportCheck(
         valid=len(problems) == 0, problems=problems, notes=notes, keyTrust=trust.key_trust, receiptsMatched=matched,
         projectId=project_id, mandateId=mandate_id, events=len(events), lastSeq=last_seq, checkpoints=checkpoints,
         sealedThrough=sealed_through, headChecked=head_checked,
-        complete=bool(events) and starts_at_one and last_is_checkpoint and sealed_through == last_seq - 1 and last_page_is_last,
+        complete=bool(events) and starts_at_one and last_is_checkpoint and sealed_through == last_seq - 1 and ends_at_head,
+        final=ends_at_head and head_is_final,
     )
 
 

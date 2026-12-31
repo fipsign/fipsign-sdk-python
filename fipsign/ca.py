@@ -620,7 +620,7 @@ class CA:
             The revocation list to check against. Leave it out and the SDK asks FIPSign for it and keeps it for
             5 minutes. With several roots, pass a list with the list of each CA.
         max_crl_age_seconds : int
-            The oldest list accepted, counted from the moment the CA signed it. Default 3600.
+            The oldest list accepted, counted from the moment the CA signed it. Default 3600, at least 360.
 
         Returns
         -------
@@ -638,7 +638,7 @@ class CA:
         ...     raise PermissionError(who.code)
         """
         try:
-            holder, root = _check_presented(certificate, root_certificate, challenge, audience, signature)
+            holder, root = _check_presented(certificate, root_certificate, challenge, audience, signature, max_crl_age_seconds)
         except _Refused as exc:
             return CaAuthResult(valid=False, code=exc.code, error=exc.message)
         except Exception as exc:  # noqa: BLE001 - authenticate() never raises

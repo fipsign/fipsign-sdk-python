@@ -62,6 +62,8 @@ _CLOCK_SKEW_SECONDS = 300          # a verifier whose clock is a little behind s
 _CRL_RENEW_SECONDS = 300           # ask for the revocation list again after this
 _CRL_ASK_GAP_SECONDS = 30          # while there is a list to work with, the least time between two requests for it
 DEFAULT_MAX_CRL_AGE_SECONDS = 3600
+# FIPSign serves a signed list for up to 5 minutes: asking for a younger one refuses certificates that are good.
+_MIN_MAX_CRL_AGE_SECONDS = 360
 
 
 class _Refused(Exception):
@@ -457,13 +459,19 @@ def _possible_issuers(certificate: Any, roots: List[Any]) -> List[Any]:
 
 
 def _check_presented(
-    certificate: Any, root_certificate: Any, challenge: Any, audience: Any, signature: Any
+    certificate: Any, root_certificate: Any, challenge: Any, audience: Any, signature: Any, max_crl_age_seconds: Any
 ) -> Tuple[_Holder, Any]:
     """Everything about an attempt that does not depend on the revocation list. Returns who it is and the root of
     the CA that issued the certificate."""
     for value, name in ((challenge, "challenge"), (audience, "audience"), (signature, "signature")):
         if not isinstance(value, str) or not value:
             raise _Refused("INVALID_ARGUMENT", f'"{name}" is required')
+    if not (isinstance(max_crl_age_seconds, (int, float)) and max_crl_age_seconds >= _MIN_MAX_CRL_AGE_SECONDS):
+        raise _Refused(
+            "INVALID_ARGUMENT",
+            f'"max_crl_age_seconds" must be {_MIN_MAX_CRL_AGE_SECONDS} or more: '
+            "a revocation list is up to 5 minutes old when it is downloaded",
+        )
     roots = list(root_certificate) if isinstance(root_certificate, (list, tuple)) else [root_certificate]
     if not roots:
         raise _Refused("INVALID_ARGUMENT", '"root_certificate" is required')
@@ -512,13 +520,13 @@ def _judge_revocation(holder: _Holder, crl: Any, root_certificate: Any, max_age:
             failure = str(exc)
     else:
         return CaAuthResult(valid=False, code="INVALID_CRL", error=failure)
-    if time.time() - generated_at > max_age:
-        return CaAuthResult(valid=False, code="CRL_TOO_OLD", error=f"The revocation list is older than {max_age} seconds")
-
+    # A revocation is never undone, so it counts however old the list is. A closed CA's list is never signed again.
     signed = crl.raw if isinstance(crl, CaGetCrlResult) else crl
     for entry in signed["revokedCerts"]:
         if entry.get("certId") == holder.certId or (holder.serial is not None and entry.get("serial") == holder.serial):
             return CaAuthResult(valid=False, code="CERT_REVOKED", error="This certificate has been revoked")
+    if time.time() - generated_at > max_age:
+        return CaAuthResult(valid=False, code="CRL_TOO_OLD", error=f"The revocation list is older than {max_age} seconds")
     return CaAuthResult(
         valid=True, certId=holder.certId, subject=holder.subject, publicKey=holder.publicKey,
         expiresAt=holder.expiresAt, meta=holder.meta,

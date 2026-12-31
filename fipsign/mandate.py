@@ -937,7 +937,7 @@ class MandateClient:
         Never the other way round; to widen it, emit a new mandate. Give only
         what you want to lower.
 
-        Free — no token cost. ``correlation_id`` (your own id for this call, 1 to 128
+        Costs tokens. ``correlation_id`` (your own id for this call, 1 to 128
         characters) is written inside the audit event; the result carries a ``receipt``.
 
         Raises
@@ -1006,7 +1006,9 @@ class MandateClient:
         issuer (``issued_by``), up to now: for an agent that was compromised, or
         a person who left. One of the two. It holds from the moment it answers,
         however many mandates there are; the ones emitted afterwards are not
-        affected. Needs a full-access API key. Free.
+        affected. Needs a full-access API key. Free. The receipt is that of the
+        last revoke-all of this target that ended a mandate: asking again, for
+        instance because the answer was lost, gives it again.
 
         Examples
         --------
@@ -1043,7 +1045,7 @@ class MandateClient:
 
     def resume(self, mandate_id: str, *, correlation_id: Optional[str] = None) -> MandatePatchResult:
         """
-        Reactivate a suspended mandate. Free — no token cost.
+        Reactivate a suspended mandate. Costs tokens.
         ``correlation_id`` is your own id for this call.
 
         Raises
@@ -1333,7 +1335,9 @@ class MandateClient:
     ) -> MandateExportPage:
         """
         One page of the export of a mandate: its events plus FIPSign's signature over the end of the chain at this
-        moment (``head``) and the public keys of the project (``publicKeys``, the retired ones too). Free — no token cost.
+        moment (``head``) and the public keys of the project (``publicKeys``, the retired ones too). A signed export costs tokens, once
+        however many pages it has. Once the mandate has been deleted the head is the one signed when its log was
+        closed, and it is free.
 
         Use export_all() to get every page, and verify_mandate_export() (or mandate.verify_export()) to check them.
 
@@ -1349,7 +1353,7 @@ class MandateClient:
 
     def export_all(self, mandate_id: str, *, limit: Optional[int] = None) -> List[MandateExportPage]:
         """
-        Every page of the export of a mandate, in order, ready for verify_mandate_export(). Free — no token cost.
+        Every page of the export of a mandate, in order, ready for verify_mandate_export(). It costs what one export() does.
 
         Examples
         --------

@@ -409,7 +409,7 @@ class AsyncCA:
         ...     raise PermissionError(who.code)
         """
         try:
-            holder, root = _check_presented(certificate, root_certificate, challenge, audience, signature)
+            holder, root = _check_presented(certificate, root_certificate, challenge, audience, signature, max_crl_age_seconds)
         except _Refused as exc:
             return CaAuthResult(valid=False, code=exc.code, error=exc.message)
         except Exception as exc:  # noqa: BLE001 - authenticate() never raises
@@ -769,7 +769,7 @@ class AsyncMandate:
         budget_total: Optional[MandateAmount] = None,
         limits: Optional[MandateLimits] = None,
     ) -> MandatePatchResult:
-        """Lower scope, budget or limits. Free, monotonic. See MandateClient.narrow() for full docs."""
+        """Lower scope, budget or limits. Costs tokens, monotonic. See MandateClient.narrow() for full docs."""
         data = await self._client._request(
             "PATCH", _mandate_path(mandate_id), json=_narrow_body(scope, budget_total, limits, correlation_id),
             carries=("status",)
@@ -815,7 +815,7 @@ class AsyncMandate:
         return _parse_patch_result(data, with_message=True)
 
     async def resume(self, mandate_id: str, *, correlation_id: Optional[str] = None) -> MandatePatchResult:
-        """Reactivate a suspended mandate. Free. See MandateClient.resume() for full docs."""
+        """Reactivate a suspended mandate. Costs tokens. See MandateClient.resume() for full docs."""
         data = await self._client._request(
             "PATCH", _mandate_path(mandate_id), json=_change_body("resume", correlation_id),
             carries=("status",)
@@ -879,7 +879,7 @@ class AsyncMandate:
             cursor = page.nextCursor
 
     # ── audit: events, export, receipts ──────────────────────────────────────
-    # Mirrors MandateClient: see mandate.py for the full documentation. All of these are free and need the project API key.
+    # Mirrors MandateClient: see mandate.py for the full documentation. All of these need the project API key; only the signed export costs tokens.
 
     async def events(
         self, mandate_id: str, *, after: Optional[int] = None, limit: Optional[int] = None

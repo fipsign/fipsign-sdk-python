@@ -175,4 +175,4 @@ try:
     from importlib.metadata import version as _version
     __version__ = _version("fipsign-sdk")
 except Exception:
-    __version__ = "0.34.0"  # fallback when the package is not installed
+    __version__ = "0.35.0"  # fallback when the package is not installed

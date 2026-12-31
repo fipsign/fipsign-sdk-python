@@ -190,7 +190,10 @@ def run_format(fmt: str, port: int) -> None:
 
     refused("a revocation list of another CA", attempt(f, good, crl=f["otherCrl"]), "INVALID_CRL")
     refused("a list with a revocation removed", attempt(f, good, crl={**f["crl"], "revokedCerts": []}), "INVALID_CRL")
-    refused("a list older than accepted", attempt(f, good, max_crl_age_seconds=-1), "CRL_TOO_OLD")
+    refused("a list older than accepted", attempt(f, good, max_crl_age_seconds=360), "CRL_TOO_OLD")
+    refused("an old list that names the certificate: revoked, however old", attempt(f, f["revokedSeeded"], max_crl_age_seconds=360), "CERT_REVOKED")
+    for what, age in (("under 360", 359), ("negative", -1), ("not a number", float("nan")), ("a string", "3600"), ("None", None)):
+        refused(f"a max_crl_age_seconds that is {what}", attempt(f, good, max_crl_age_seconds=age), "INVALID_ARGUMENT")
 
     refused("no challenge", attempt(f, good, challenge=""), "INVALID_ARGUMENT")
     refused("no audience", attempt(f, good, audience=None), "INVALID_ARGUMENT")

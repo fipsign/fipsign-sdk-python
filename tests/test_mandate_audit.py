@@ -647,6 +647,7 @@ def verification_sections():
     check("with only the fingerprint pinned (the key comes with the export)", e.valid and e.keyTrust == "pinned" and e.checkpoints == 2, repr(e))
     e = verify_mandate_export(EX1[0], public_key=KEY_A["publicKey"])
     check("the first page alone: valid, not complete", e.valid and not e.complete and e.events == 3, repr(e))
+    check("...and says that these are not all the pages", any("not all the pages" in n for n in e.notes), repr(e.notes))
     e = verify_mandate_export(EX1)
     check("no key: not valid, nothing is trusted", not e.valid and "no key to trust" in e.problems[0] and e.events == 0, repr(e))
     e = verify_mandate_export(EX1, public_key=KEY_B["publicKey"])
@@ -712,6 +713,7 @@ def verification_sections():
         pg["head"] = None
     e = verify_mandate_export(x, pin_fingerprint=both)
     check("an export without a head is still checked (chain and checkpoints), with no head verified", e.valid and not e.headChecked and e.checkpoints == 2, repr(e))
+    check("...and says that nothing proves where it ends", any("no signed head" in n for n in e.notes), repr(e.notes))
     x = clone(EX2)
     for pg in x:
         pg["events"] = [ev for ev in pg["events"] if ev["seq"] > 4]
@@ -745,6 +747,21 @@ def verification_sections():
     check("...and without a head either: still valid, nothing signed covers events 5 and 6", e.valid and not e.complete and not e.headChecked, repr(e))
     e = verify_mandate_export([{**p, "head": {**p["head"], "seq": 99}} for p in pages_of(P, M, events, 100)], public_key=P.public_key)
     check("a head that says the log is longer than the export, while the last page says there is no more: not valid", not e.valid, repr(e.problems))
+    # The head signed when a log is closed, before the mandate is deleted: "final": true inside the signed text.
+    end = events[-1]
+    signed = ser({"v": 1, "kind": "mandate.export", "projectId": P.project_id, "mandateId": M, "seq": end["seq"],
+                  "hash": end["hash"], "at": end["at"] + 1, "final": True})
+    closed = [{**pages_of(P, M, events, 100)[0], "head": {
+        "seq": end["seq"], "hash": end["hash"], "at": end["at"] + 1, "source": "final", "lastCheckpointSeq": end["seq"],
+        "signed": signed, "signature": P.sign_raw(signed), "algorithm": P.algorithm, "keyFingerprint": P.fingerprint}}]
+    e = verify_mandate_export(closed, public_key=P.public_key)
+    check("a closed log with its final head: valid, complete and final", e.valid and e.complete and e.final and e.headChecked, repr(e))
+    e = verify_mandate_export(pages_of(P, M, events, 100), public_key=P.public_key)
+    check("the head of a live mandate: complete, not final", e.valid and e.complete and not e.final, repr(e))
+    trimmed = [{**closed[0], "events": events[:4], "count": 4, "nextAfter": None, "head": None}]
+    e = verify_mandate_export(trimmed, public_key=P.public_key)
+    check("cut off right after a checkpoint, head removed and marked as the last page: valid, never complete",
+          e.valid and not e.complete and not e.final and e.sealedThrough == 3, repr(e))
     longer = make_log(P, M, [*SPEC, {"type": "revoked", "at": T0 + 30, "fields": {}}])
     cut = pages_of(P, M, longer, 100)
     cut[0]["events"] = cut[0]["events"][:7]; cut[0]["count"] = 7
