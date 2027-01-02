@@ -313,6 +313,7 @@ def _parse_verify_response(
             usage=_parse_usage(data.get("usage")),
             failure="rejected" if data["result"] == "denied" else None,
             receipt=_parse_receipt(data.get("receipt")),
+            receiptOmitted=data.get("receiptOmitted"),
             authorizationSeq=data.get("authorizationSeq"),
             replayed=data.get("replayed") is True,
             actionBudgetRemaining=data.get("actionBudgetRemaining"),

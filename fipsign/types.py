@@ -1040,6 +1040,11 @@ class MandateVerifyResult:
     receipt : MandateReceipt | None
         FIPSign's signature over the event this call produced. Only with ``receipt=True`` passed to
         verify(), and only when FIPSign recorded the call (granted, or denied by a mandate check). None otherwise.
+    receiptOmitted : str | None
+        Only on a denial of a call that asked for a receipt: why there is none (0.36.0). ``"token_quota_exhausted"``: the
+        receipt of a denial costs tokens and there were none. ``"denial_limit_reached"``: past the first 20 denials of that
+        reason in an hour, per mandate, denials are only counted, so there is no event to sign, and nothing is charged.
+        The answer to the call is the same either way.
     """
     result:               str  # "granted" | "denied"
     reason:               Optional[str]              = None
@@ -1053,6 +1058,7 @@ class MandateVerifyResult:
     failure:              Optional[MandateVerifyFailure]     = None
     retry_after:          Optional[int]                       = None
     receipt:              Optional["MandateReceipt"]          = None
+    receiptOmitted:       Optional[str]                        = None
     authorizationSeq:      Optional[int]           = None
     replayed:              bool                    = False
     actionBudgetRemaining: Optional[MandateAmount] = None

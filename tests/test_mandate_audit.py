@@ -244,6 +244,10 @@ def requests_sections(label, pq):
                 lambda: m.verify(TOKEN, "act", 1, receipt=True))
     check(p("a denied verify keeps the receipt of the answer, and failure is rejected"),
           r.out.result == "denied" and r.out.failure == "rejected" and r.out.receipt is not None and r.out.receipt.event.hash == RECEIPT_STUB["event"]["hash"], repr(r.out))
+    r = stubbed([{"http": 403, "body": {"result": "denied", "reason": "scope_not_authorized", "receiptOmitted": "denial_limit_reached"}}],
+                lambda: m.verify(TOKEN, "act", 1, receipt=True))
+    check(p("a denied verify without its receipt says why: receiptOmitted as the answer has it"),
+          r.out.receiptOmitted == "denial_limit_reached" and r.out.receipt is None and r.out.failure == "rejected", repr(r.out))
     r = stubbed([{"result": "granted", "receipt": RECEIPT_STUB}], lambda: m.verify(TOKEN, "act", 1, receipt=True))
     check(p("a granted verify keeps the receipt too"), r.out.result == "granted" and r.out.receipt is not None and r.out.receipt.signed == RECEIPT_STUB["signed"], repr(r.out))
     r = stubbed([{"http": 429, "body": {"success": False, "error": "slow down", "receipt": RECEIPT_STUB}}], lambda: m.verify(TOKEN, "act", 1, receipt=True))
